@@ -24,10 +24,18 @@ from models import AssetItem
 logger = logging.getLogger(__name__)
 
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac"}
-VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".gif"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 FONT_EXTS = {".ttf", ".otf"}
 SUPPORTED_EXTS = AUDIO_EXTS | VIDEO_EXTS | IMAGE_EXTS | FONT_EXTS
+
+# PNGs legados substituídos por componentes React animados no Remotion (MotionAssets)
+_LEGACY_STATIC_PREFIXES = (
+    "intro_overlay_",
+    "timeskip_",
+    "doodle_",
+    "sticker_pixel_",
+)
 
 
 def _probe_duration(file_path: Path) -> float | None:
@@ -283,17 +291,21 @@ class AssetsManager:
 
         brand_dir_hint = self.settings.brand_kit_name.lower()
 
-        def _score(item: AssetItem) -> tuple[int, int]:
+        def _score(item: AssetItem) -> tuple[int, int, int]:
             folder_low = item.folder_name.lower()
+            name_low = item.name.lower()
+            is_meme = 1 if ("meme" in folder_low or "meme" in name_low or "gif" in folder_low or "reaction" in folder_low) else 0
             is_brand_kit = 1 if (brand_dir_hint in folder_low or "brand_kit" in folder_low or "kit_identidade" in folder_low) else 0
             if not tokens:
-                return (is_brand_kit, 0)
-            haystack = f"{item.name} {folder_low}"
+                return (is_meme, is_brand_kit, 0)
+            haystack = f"{name_low} {folder_low}"
             kw_hits = sum(1 for tok in tokens if tok in haystack)
-            return (is_brand_kit, kw_hits)
+            return (is_meme, is_brand_kit, kw_hits)
 
         grouped: dict[str, list[AssetItem]] = {"sfx": [], "bgm": [], "overlay": [], "image": []}
         for item in self._items:
+            if item.category == "image" and item.name.lower().startswith(_LEGACY_STATIC_PREFIXES):
+                continue
             if item.category in grouped:
                 grouped[item.category].append(item)
 
@@ -301,7 +313,10 @@ class AssetsManager:
         for cat, cat_items in grouped.items():
             if not cat_items:
                 continue
-            ranked = sorted(cat_items, key=lambda it: (-_score(it)[0], -_score(it)[1], it.folder_name, it.name))
+            ranked = sorted(
+                cat_items,
+                key=lambda it: (-_score(it)[0], -_score(it)[1], -_score(it)[2], it.folder_name, it.name),
+            )
             lines.append(f"### {cat.upper()} ({len(cat_items)} disponíveis)")
             for item in ranked[:max_per_category]:
                 dur = f" ({item.duration:.1f}s)" if item.duration else ""

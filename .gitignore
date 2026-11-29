@@ -17,3 +17,10 @@ __pycache__/
 temp/
 assets/
 *.log
+
+# Remotion / Node.js
+.remotion/
+remotion/node_modules/
+remotion/.remotion/
+remotion/out/
+remotion/build/

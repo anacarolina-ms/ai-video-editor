@@ -48,6 +48,9 @@ class Settings:
     watermark_text: str = ""
     brand_kit_name: str = "Brand_Kit_Assets"
     brand_terminal_handle: str = "creator@dev"
+    render_engine: str = "remotion"
+    render_fallback_to_ffmpeg: bool = True
+    remotion_concurrency: str = "50%"
 
     # Diretórios de trabalho
     base_dir: Path = BASE_DIR
@@ -111,6 +114,9 @@ def load_settings(*, require_secrets: bool = True) -> Settings:
         whisper_device=os.getenv("WHISPER_DEVICE", "auto").strip().lower(),
         whisper_language=whisper_lang,
         use_nvenc=_parse_bool(os.getenv("USE_NVENC"), default=False),
+        render_engine=os.getenv("RENDER_ENGINE", "remotion").strip().lower() or "remotion",
+        render_fallback_to_ffmpeg=_parse_bool(os.getenv("RENDER_FALLBACK_TO_FFMPEG"), default=True),
+        remotion_concurrency=os.getenv("REMOTION_CONCURRENCY", "50%").strip() or "50%",
         google_drive_credentials_file=(
             Path(cred_raw) if Path(cred_raw).is_absolute() else BASE_DIR / cred_raw
         ),

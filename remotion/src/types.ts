@@ -1,0 +1,231 @@
+export type AccentColorName =
+  | "blue"
+  | "pink"
+  | "orange"
+  | "purple"
+  | "white"
+  | "yellow";
+
+export const BRAND_PALETTE: Record<AccentColorName, string> = {
+  blue: "#4CC9F0",
+  pink: "#FF6EC7",
+  orange: "#FF9F43",
+  purple: "#B388FF",
+  white: "#FFFFFF",
+  yellow: "#FFE15D",
+};
+
+export interface TimelineSegmentProp {
+  /** Start time in the ORIGINAL source video (seconds). */
+  sourceStart: number;
+  /** End time in the ORIGINAL source video (seconds). */
+  sourceEnd: number;
+  /** Start time in the EDITED timeline (seconds). */
+  timelineStart: number;
+  /** Duration of this segment (seconds). */
+  duration: number;
+  /** Per-segment zoom factor (e.g. 1.0 to 1.15). */
+  zoom: number;
+}
+
+export interface WordProp {
+  text: string;
+  /** Milliseconds from the start of the EDITED timeline. */
+  startMs: number;
+  /** Milliseconds from the start of the EDITED timeline. */
+  endMs: number;
+}
+
+export interface SubtitleConfigProp {
+  enabled: boolean;
+  style: "reels_yellow" | "reels_white" | "minimal_bottom" | "none";
+  fontName: string;
+  accentColor: AccentColorName;
+  outline: boolean;
+  highlightActiveWord: boolean;
+  maxWordsPerLine: number;
+  fontScale: number;
+}
+
+export interface IntroCardProp {
+  enabled: boolean;
+  style: "terminal_dark" | "terminal_light" | "rpg_cream" | "rpg_night";
+  text: string;
+  durationSec: number;
+  typingAudioUrl?: string;
+  brandHandle: string;
+}
+
+export interface TextOverlayProp {
+  text: string;
+  kind:
+    | "chapter_handwritten"
+    | "irony_callout"
+    | "timeskip_text"
+    | "retro_pixel"
+    | "impact_word";
+  fontName?: string | null;
+  outline: boolean;
+  startSec: number;
+  endSec: number;
+  position: "top" | "top_left" | "top_right" | "center" | "bottom";
+  accentColor: AccentColorName;
+}
+
+export interface VisualCueProp {
+  url: string;
+  kind: "video" | "image";
+  startSec: number;
+  endSec: number;
+  mode: "fullscreen" | "pip_top_right" | "pip_top_left" | "center_overlay";
+  scale: number;
+}
+
+export type MotionAssetKind =
+  | "doodle_arrow_curved"
+  | "doodle_circle_highlight"
+  | "doodle_underline"
+  | "doodle_sparkles"
+  | "sticker_pixel_heart"
+  | "sticker_pixel_coffee"
+  | "sticker_pixel_star"
+  | "timeskip_terminal"
+  | "timeskip_rpg";
+
+export interface MotionCueProp {
+  kind: MotionAssetKind;
+  startSec: number;
+  endSec: number;
+  position: "top" | "top_left" | "top_right" | "center" | "bottom_left" | "bottom_right";
+  accentColor: AccentColorName;
+  scale: number;
+  text?: string | null;
+}
+
+export interface AudioCueProp {
+  url: string;
+  startSec: number;
+  volume: number;
+}
+
+export interface FontFaceProp {
+  family: string;
+  url: string;
+  weight?: string;
+  style?: string;
+}
+
+export type MainVideoProps = {
+  /** Logical composition width (1920 for 16:9, 1080 for 9:16). Scaled via --scale. */
+  width: number;
+  /** Logical composition height (1080 for 16:9, 1920 for 9:16). Scaled via --scale. */
+  height: number;
+  fps: number;
+  durationInFrames: number;
+
+  /** HTTP URL of the source video on the ephemeral local Range server. */
+  sourceVideoUrl: string;
+  /** Optional pre-processed (EQ/compressor/loudnorm) voice audio URL. */
+  polishedAudioUrl?: string;
+  /** Crop alignment when framing differs from source aspect ratio. */
+  cropMode: "center" | "left" | "right";
+  globalZoom: number;
+
+  /** Color grade & analog grain settings. */
+  colorPreset: "none" | "clean_lofi";
+  filmGrain35mm: boolean;
+
+  /** Ordered timeline segments from the source video. */
+  segments: TimelineSegmentProp[];
+
+  /** Remapped and proofread word-level timestamps. */
+  words: WordProp[];
+  subtitles: SubtitleConfigProp;
+
+  /** Animated glassmorphism Terminal or 16-bit RPG intro card. */
+  introCard: IntroCardProp;
+
+  /** Short watermark shown after intro in VT323. */
+  watermarkText: string;
+
+  /** Kinetic impact words & stylized text overlays. */
+  textOverlays: TextOverlayProp[];
+
+  /** B-roll, memes, GIFs, overlays. */
+  visualCues: VisualCueProp[];
+
+  /** Procedural animated React/SVG doodles, pixel stickers, and timeskip cards. */
+  motionCues: MotionCueProp[];
+
+  /** Background music & sound effects. */
+  bgm?: {
+    url: string;
+    volume: number;
+  };
+  sfxCues: AudioCueProp[];
+
+  /** Custom fonts served from the local brand kit. */
+  fonts: FontFaceProp[];
+  /** Real available OS/2 weights per font family (e.g. { VT323: [400], Montserrat: [400, 700] }). */
+  fontWeights: Record<string, number[]>;
+};
+
+export function clampFontWeight(
+  fontFamilyCss: string,
+  desiredWeight: number,
+  fontWeights: Record<string, number[]> | undefined
+): number {
+  if (!fontWeights) return desiredWeight;
+  const primary = fontFamilyCss.split(",")[0]?.replace(/['"]/g, "").trim();
+  if (!primary) return desiredWeight;
+  const available = fontWeights[primary];
+  if (!available || available.length === 0) return desiredWeight;
+  let best = available[0];
+  let bestDiff = Math.abs(desiredWeight - best);
+  for (const w of available) {
+    const diff = Math.abs(desiredWeight - w);
+    if (diff < bestDiff || (diff === bestDiff && w > best)) {
+      best = w;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+export const DEFAULT_MAIN_VIDEO_PROPS: MainVideoProps = {
+  width: 1920,
+  height: 1080,
+  fps: 30,
+  durationInFrames: 90,
+  sourceVideoUrl: "",
+  cropMode: "center",
+  globalZoom: 1.0,
+  colorPreset: "clean_lofi",
+  filmGrain35mm: false,
+  segments: [],
+  words: [],
+  subtitles: {
+    enabled: true,
+    style: "minimal_bottom",
+    fontName: "Montserrat",
+    accentColor: "pink",
+    outline: false,
+    highlightActiveWord: true,
+    maxWordsPerLine: 6,
+    fontScale: 1.0,
+  },
+  introCard: {
+    enabled: false,
+    style: "terminal_dark",
+    text: "ai video editor v1",
+    durationSec: 3.0,
+    brandHandle: "creator@dev",
+  },
+  watermarkText: "",
+  textOverlays: [],
+  visualCues: [],
+  motionCues: [],
+  sfxCues: [],
+  fonts: [],
+  fontWeights: {},
+};
