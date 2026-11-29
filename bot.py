@@ -521,15 +521,27 @@ class EditorBotApp:
         )
 
         assert update.effective_message is not None
-        with render_result.output_path.open("rb") as video_file:
-            await update.effective_message.reply_video(
-                video=video_file,
-                width=render_result.width,
-                height=render_result.height,
-                caption=caption[:1024],
-                supports_streaming=True,
-                reply_markup=self._approval_keyboard(can_undo=version_number > 1),
-            )
+        for attempt in range(1, 4):
+            try:
+                with render_result.output_path.open("rb") as video_file:
+                    await update.effective_message.reply_video(
+                        video=video_file,
+                        width=render_result.width,
+                        height=render_result.height,
+                        caption=caption[:1024],
+                        supports_streaming=True,
+                        reply_markup=self._approval_keyboard(can_undo=version_number > 1),
+                    )
+                break
+            except (NetworkError, TimedOut) as exc:
+                if attempt == 3:
+                    raise
+                logger.warning(
+                    "Oscilação de rede ao enviar prévia no Telegram (%d/3): %s — tentando novamente...",
+                    attempt,
+                    exc,
+                )
+                await asyncio.sleep(2 * attempt)
 
         if status_msg:
             try:
