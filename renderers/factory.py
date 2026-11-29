@@ -18,7 +18,7 @@ def create_renderer(
     assets_manager: AssetsManager,
 ) -> BaseVideoRenderer:
     """Instancia o renderizador configurado em ``settings.render_engine``."""
-    ffmpeg_renderer = FFmpegRenderer(settings, assets_manager)
+    ffmpeg_renderer = FFmpegRenderer(assets_manager)
     engine = (settings.render_engine or "remotion").strip().lower()
 
     if engine == "ffmpeg":

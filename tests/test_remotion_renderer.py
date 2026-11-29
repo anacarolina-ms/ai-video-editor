@@ -23,6 +23,7 @@ from models import (
     WordTimestamp,
 )
 from renderers.base import BaseVideoRenderer, ProgressCallback, RenderRequest, RenderResult
+from renderers.factory import create_renderer
 from renderers.media_server import EphemeralMediaServer
 from renderers.remotion_renderer import (
     RemotionRenderer,
@@ -220,3 +221,13 @@ async def test_remotion_renderer_falls_back_to_ffmpeg_on_failure(tmp_path: Path)
     assert result.engine_used == "ffmpeg"
     assert result.used_fallback is True
     assert result.output_path.read_bytes() == b"fallback-mp4"
+
+
+def test_create_renderer_factory_selects_engine_and_fallback(tmp_path: Path) -> None:
+    settings = _dummy_settings(tmp_path, fallback=True)
+    settings.ensure_directories()
+    assets_manager = AssetsManager(settings)
+
+    # Sem remotion/node_modules em tmp_path e fallback=True -> retorna FFmpegRenderer
+    renderer = create_renderer(settings, assets_manager)
+    assert renderer.name == "ffmpeg"
