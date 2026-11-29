@@ -200,7 +200,7 @@ class EditorBotApp:
             "formato 9:16 com legenda amarela estilo Reels, SFX e overlays).\n\n"
             f"📦 {assets_info}\n"
             f"⚙️ Motor de renderização: `{self.renderer.name}`\n\n"
-            "Comandos úteis: `/status`, `/retomar`, `/desfazer`, `/insumos`, `/sync_assets`, `/cancelar`",
+            "Comandos úteis: `/status`, `/retomar`, `/desfazer`, `/resetar`, `/insumos`, `/sync_assets`, `/cancelar`",
             parse_mode="Markdown",
         )
         return WAITING_VIDEO
@@ -342,6 +342,43 @@ class EditorBotApp:
         )
         self.state_store.close_active_project(user_id, stage="CANCELLED")
         return WAITING_VIDEO
+
+    async def cmd_reset(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+        """Zera o plano de edição (EditPlan) mantendo o mesmo vídeo bruto e transcrição."""
+        if not update.effective_user or not update.effective_message:
+            return WAITING_VIDEO
+
+        user_id = update.effective_user.id
+        if user_id in self._busy_users:
+            await update.effective_message.reply_text("⏳ Aguarde o processamento atual terminar.")
+            return WAITING_APPROVAL
+
+        project = self._load_project(user_id)
+        if not project:
+            await update.effective_message.reply_text(
+                "Nenhum projeto ativo para resetar. Envie um vídeo ou link do Google Drive."
+            )
+            return WAITING_VIDEO
+
+        if not Path(project.raw_video_path).is_file():
+            await update.effective_message.reply_text(
+                "⚠️ O vídeo bruto deste projeto não está mais em disco. Envie o vídeo novamente."
+            )
+            self.state_store.close_active_project(user_id, stage="CANCELLED")
+            return WAITING_VIDEO
+
+        if project.latest_preview_path:
+            cleanup_paths(Path(project.latest_preview_path))
+        self.state_store.reset_project_plans(project.project_id)
+
+        await update.effective_message.reply_text(
+            f"🔄 Edição resetada para o projeto `{project.project_id}`!\n"
+            f"O vídeo bruto ({project.metadata.width}x{project.metadata.height}, {project.metadata.duration:.1f}s) "
+            "e a transcrição foram preservados.\n\n"
+            "📝 Envie suas novas instruções do zero ou escolha um preset abaixo:",
+            reply_markup=self._presets_keyboard(),
+        )
+        return WAITING_INSTRUCTIONS
 
     async def handle_resume_or_prompt(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         """Retoma automaticamente o projeto do SQLite se o usuário mandar texto/áudio após reinício."""
@@ -1051,6 +1088,7 @@ class EditorBotApp:
             entry_points=[
                 CommandHandler("start", self._authorized_only(self.cmd_start)),
                 CommandHandler("retomar", self._authorized_only(self.cmd_resume)),
+                CommandHandler("resetar", self._authorized_only(self.cmd_reset)),
                 MessageHandler(
                     (filters.VIDEO | filters.Document.VIDEO | filters.Regex(r"drive\.google\.com")),
                     self._authorized_only(self.handle_video_input),
@@ -1063,6 +1101,7 @@ class EditorBotApp:
             states={
                 WAITING_VIDEO: [
                     CommandHandler("retomar", self._authorized_only(self.cmd_resume)),
+                    CommandHandler("resetar", self._authorized_only(self.cmd_reset)),
                     MessageHandler(
                         (filters.VIDEO | filters.Document.VIDEO | filters.Regex(r"drive\.google\.com")),
                         self._authorized_only(self.handle_video_input),
@@ -1074,6 +1113,7 @@ class EditorBotApp:
                 ],
                 WAITING_INSTRUCTIONS: [
                     CommandHandler("retomar", self._authorized_only(self.cmd_resume)),
+                    CommandHandler("resetar", self._authorized_only(self.cmd_reset)),
                     CallbackQueryHandler(self._authorized_only(self.handle_preset_callback)),
                     MessageHandler(
                         ((filters.TEXT & ~filters.COMMAND) | filters.VOICE | filters.AUDIO),
@@ -1083,6 +1123,7 @@ class EditorBotApp:
                 WAITING_APPROVAL: [
                     CommandHandler("retomar", self._authorized_only(self.cmd_resume)),
                     CommandHandler("desfazer", self._authorized_only(self.cmd_undo)),
+                    CommandHandler("resetar", self._authorized_only(self.cmd_reset)),
                     CallbackQueryHandler(self._authorized_only(self.handle_callback_query)),
                     MessageHandler(
                         ((filters.TEXT & ~filters.COMMAND) | filters.VOICE | filters.AUDIO),

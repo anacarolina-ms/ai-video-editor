@@ -275,6 +275,20 @@ class StateStore:
             ).fetchone()
             return int(row["cnt"]) if row else 0
 
+    def reset_project_plans(self, project_id: str) -> None:
+        """Limpa todas as versões do EditPlan mantendo vídeo bruto e transcrição intactos."""
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM plan_versions WHERE project_id = ?", (project_id,))
+            conn.execute(
+                """
+                UPDATE projects
+                SET stage = 'TRANSCRIBED', latest_preview_path = NULL, final_4k_path = NULL, updated_at = ?
+                WHERE project_id = ?
+                """,
+                (now, project_id),
+            )
+
     # ------------------------------------------------------------------
     # Fila de jobs de renderização (FIFO + auditoria)
     # ------------------------------------------------------------------
