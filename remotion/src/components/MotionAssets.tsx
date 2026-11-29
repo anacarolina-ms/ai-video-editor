@@ -256,65 +256,180 @@ const TimeskipCard: React.FC<{
   const isVertical = height > width;
   const isRpg = cue.kind === "timeskip_rpg";
 
-  const enter = spring({ frame, fps, config: { damping: 16, stiffness: 160 } });
-  const exit = interpolate(
+  // Crisp shutter wipe in (first 7 frames) and out (last 7 frames)
+  const wipeIn = spring({ frame, fps, config: { damping: 18, stiffness: 220 } });
+  const wipeOut = interpolate(
     frame,
     [Math.max(0, durationFrames - 8), durationFrames],
     [1, 0],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
   );
+  const visibility = wipeIn * wipeOut;
 
-  const label = (cue.text || "alguns minutos depois...").trim();
-  const typedCount = Math.floor(
-    interpolate(frame, [4, Math.max(8, Math.round(durationFrames * 0.55))], [0, label.length], {
+  // Brief RGB glitch jitter on entrance (first 6 frames) and exit (last 6 frames)
+  const isGlitching = frame < 6 || frame > durationFrames - 7;
+  const glitchShift = isGlitching ? ((frame % 3) - 1) * 7 : 0;
+
+  // Animated progress bar 0 -> 100%
+  const progressPct = Math.round(
+    interpolate(frame, [4, Math.max(10, durationFrames - 10)], [0, 100], {
       extrapolateLeft: "clamp",
       extrapolateRight: "clamp",
     })
   );
+  const totalBlocks = 14;
+  const filledBlocks = Math.round((progressPct / 100) * totalBlocks);
+
+  const label = (cue.text || "alguns minutos depois...").trim();
+  const typedCount = Math.floor(
+    interpolate(
+      frame,
+      [5, Math.max(10, Math.round(durationFrames * 0.58))],
+      [0, label.length],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+    )
+  );
   const visible = label.slice(0, typedCount);
-  const blink = Math.floor(frame / Math.max(1, Math.round(fps * 0.35))) % 2 === 0;
+  const blink = Math.floor(frame / Math.max(1, Math.round(fps * 0.3))) % 2 === 0;
   const accent = BRAND_PALETTE[cue.accentColor] || BRAND_PALETTE.blue;
+  const secondary = isRpg ? BRAND_PALETTE.purple : BRAND_PALETTE.pink;
+
+  // Animated retro perspective grid scroll
+  const gridOffset = (frame * 2.5) % 48;
 
   return (
     <AbsoluteFill
       style={{
-        backgroundColor: isRpg ? "rgba(15, 20, 42, 0.94)" : "rgba(10, 14, 26, 0.92)",
-        backdropFilter: "blur(12px)",
+        backgroundColor: isRpg ? "rgba(12, 16, 36, 0.90)" : "rgba(8, 12, 24, 0.88)",
+        backdropFilter: "blur(16px)",
+        WebkitBackdropFilter: "blur(16px)",
         alignItems: "center",
         justifyContent: "center",
-        opacity: enter * exit,
+        opacity: visibility,
+        overflow: "hidden",
       }}
     >
+      {/* Subtle animated retro grid */}
+      <AbsoluteFill
+        style={{
+          backgroundImage: `linear-gradient(${accent}22 1px, transparent 1px), linear-gradient(90deg, ${accent}22 1px, transparent 1px)`,
+          backgroundSize: "48px 48px",
+          backgroundPosition: `0px ${gridOffset}px`,
+          opacity: 0.55,
+        }}
+      />
+
+      {/* CRT scanlines */}
+      <AbsoluteFill
+        style={{
+          backgroundImage:
+            "repeating-linear-gradient(0deg, rgba(0,0,0,0.28) 0px, rgba(0,0,0,0.28) 2px, transparent 2px, transparent 5px)",
+          pointerEvents: "none",
+        }}
+      />
+
+      {/* Glitch accent bars on transition edges */}
+      {isGlitching && (
+        <>
+          <div
+            style={{
+              position: "absolute",
+              top: "26%",
+              left: 0,
+              right: 0,
+              height: 6,
+              backgroundColor: BRAND_PALETTE.pink,
+              opacity: 0.75,
+              transform: `translateX(${glitchShift * 3}px)`,
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              bottom: "28%",
+              left: 0,
+              right: 0,
+              height: 4,
+              backgroundColor: BRAND_PALETTE.blue,
+              opacity: 0.75,
+              transform: `translateX(${-glitchShift * 3}px)`,
+            }}
+          />
+        </>
+      )}
+
+      {/* Main card */}
       <div
         style={{
-          width: isVertical ? "86%" : "58%",
-          padding: isRpg ? "34px 38px" : "28px 34px",
-          borderRadius: isRpg ? 0 : 18,
-          border: isRpg ? `4px solid ${BRAND_PALETTE.purple}` : `2px solid ${accent}`,
+          position: "relative",
+          width: isVertical ? "86%" : "60%",
+          padding: isRpg ? "34px 40px" : "30px 38px",
+          borderRadius: isRpg ? 0 : 20,
+          border: isRpg ? `4px solid ${secondary}` : `2px solid ${accent}`,
           boxShadow: isRpg
-            ? `0 0 0 4px #0F142A, 0 0 0 8px ${accent}`
-            : "0 24px 60px rgba(0,0,0,0.5)",
-          backgroundColor: isRpg ? "rgba(24, 29, 58, 0.95)" : "rgba(15, 23, 42, 0.85)",
+            ? `0 0 0 4px #0C1024, 0 0 0 8px ${accent}, 0 0 48px ${accent}44`
+            : `0 24px 64px rgba(0,0,0,0.6), 0 0 36px ${accent}33`,
+          backgroundColor: isRpg
+            ? "rgba(20, 24, 52, 0.94)"
+            : "rgba(15, 23, 42, 0.90)",
           fontFamily: isRpg ? "'VT323', monospace" : "'JetBrains Mono', monospace",
           textAlign: "left",
-          transform: `scale(${interpolate(enter, [0, 1], [0.92, 1])})`,
+          transform: `translateX(${glitchShift}px) scale(${interpolate(wipeIn, [0, 1], [0.88, 1])})`,
         }}
       >
+        {/* Top status strip */}
         <div
           style={{
-            fontSize: isRpg ? 26 : 20,
-            color: accent,
-            marginBottom: 12,
-            letterSpacing: "0.06em",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginBottom: 18,
+            paddingBottom: 12,
+            borderBottom: `1px solid ${accent}44`,
           }}
         >
-          {isRpg ? "★ TIME SKIP" : "$ ./timeskip.sh"}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              fontSize: isRpg ? 28 : 20,
+              color: accent,
+              letterSpacing: "0.08em",
+            }}
+          >
+            <span
+              style={{
+                display: "inline-block",
+                width: 12,
+                height: 12,
+                borderRadius: isRpg ? 0 : "50%",
+                backgroundColor: secondary,
+                boxShadow: `0 0 12px ${secondary}`,
+                opacity: blink ? 1 : 0.35,
+              }}
+            />
+            {isRpg ? "★ STAGE TRANSITION" : "$ ./timeskip.sh --fast"}
+          </div>
+          <span
+            style={{
+              fontSize: isRpg ? 26 : 18,
+              color: "#94A3B8",
+              letterSpacing: "0.06em",
+            }}
+          >
+            {String(progressPct).padStart(3, "0")}%
+          </span>
         </div>
+
+        {/* Typed main headline */}
         <div
           style={{
-            fontSize: isRpg ? (isVertical ? 48 : 54) : isVertical ? 30 : 34,
+            fontSize: isRpg ? (isVertical ? 50 : 58) : isVertical ? 32 : 36,
             color: "#F8FAFC",
-            lineHeight: 1.3,
+            lineHeight: 1.25,
+            minHeight: isRpg ? 72 : 52,
+            textShadow: `0 0 18px ${accent}55`,
           }}
         >
           {visible}
@@ -344,6 +459,51 @@ const TimeskipCard: React.FC<{
                 opacity: blink ? 1 : 0,
               }}
             />
+          )}
+        </div>
+
+        {/* Animated neon progress bar */}
+        <div style={{ marginTop: 22 }}>
+          {isRpg ? (
+            <div style={{ display: "flex", gap: 6 }}>
+              {Array.from({ length: totalBlocks }).map((_, i) => (
+                <div
+                  key={i}
+                  style={{
+                    flex: 1,
+                    height: 14,
+                    backgroundColor:
+                      i < filledBlocks
+                        ? i % 2 === 0
+                          ? accent
+                          : secondary
+                        : "rgba(148, 163, 184, 0.2)",
+                    boxShadow:
+                      i < filledBlocks ? `0 0 10px ${accent}88` : "none",
+                  }}
+                />
+              ))}
+            </div>
+          ) : (
+            <div
+              style={{
+                width: "100%",
+                height: 10,
+                borderRadius: 999,
+                backgroundColor: "rgba(148, 163, 184, 0.22)",
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  width: `${progressPct}%`,
+                  height: "100%",
+                  borderRadius: 999,
+                  background: `linear-gradient(90deg, ${accent}, ${secondary})`,
+                  boxShadow: `0 0 16px ${secondary}88`,
+                }}
+              />
+            </div>
           )}
         </div>
       </div>
