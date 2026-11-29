@@ -97,7 +97,7 @@ def build_remotion_cli_args(
 ) -> list[str]:
     """Monta a lista segura de argumentos da CLI do Remotion (sem shell=True)."""
     is_4k = quality in {"final_4k", "4k"}
-    scale = "2" if is_4k else "0.6667"
+    scale = "2" if is_4k else "0.6666666666666666"
     crf = "18" if is_4k else "28"
     args = [
         npx_bin,

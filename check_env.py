@@ -72,6 +72,20 @@ def check_nvidia_gpu() -> tuple[bool, str]:
         return False, "Não foi possível consultar nvidia-smi (usará CPU)"
 
 
+def check_remotion_setup() -> tuple[bool, str]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return False, "Node.js não encontrado no PATH (necessário para Remotion; fallback FFmpeg disponível)"
+    remotion_dir = BASE_DIR / "remotion"
+    node_modules = remotion_dir / "node_modules"
+    if not node_modules.is_dir():
+        return (
+            False,
+            "remotion/node_modules ausente — rode: cd remotion && npm install && npx remotion browser ensure",
+        )
+    return True, f"Node.js ({node_bin}) + remotion/node_modules prontos"
+
+
 def validate_environment(*, strict_secrets: bool = True) -> bool:
     """Executa todas as verificações e retorna True se os requisitos obrigatórios passarem."""
     all_ok = True
@@ -92,6 +106,9 @@ def validate_environment(*, strict_secrets: bool = True) -> bool:
 
     gpu_ok, gpu_msg = check_nvidia_gpu()
     print(f"[{'OK' if gpu_ok else 'INFO'}] {gpu_msg}")
+
+    remotion_ok, remotion_msg = check_remotion_setup()
+    print(f"[{'OK' if remotion_ok else 'INFO'}] Remotion: {remotion_msg}")
 
     env_path = BASE_DIR / ".env"
     if not env_path.exists():

@@ -103,7 +103,7 @@ def test_build_remotion_cli_args_720p_and_4k(tmp_path: Path) -> None:
         quality="preview_720p",
         concurrency="50%",
     )
-    assert "--scale=0.6667" in args_720
+    assert "--scale=0.6666666666666666" in args_720
     assert "--crf=28" in args_720
     assert "--concurrency=50%" in args_720
 

@@ -1,26 +1,23 @@
-# Telegram AI Video Editor Bot (v0)
+# Telegram AI Video Editor Bot (v1)
 
-Bot local em Python 3.12 que atua como editor de vídeo automatizado por IA diretamente no Telegram — combinando **Faster-Whisper**, **Gemini API (`google-genai`)**, **FFmpeg** e **Google Drive API v3** com custo zero de servidor.
+Bot local em Python 3.12 + React/TypeScript que atua como editor de vídeo automatizado por IA diretamente no Telegram — combinando **Faster-Whisper**, **Gemini API (`google-genai`)**, **Remotion (Motion Graphics)**, **FFmpeg (Áudio & Fallback)**, **SQLite** e **Google Drive API v3** com custo zero de servidor.
 
-> **Sobre esta v0:** este projeto nasceu como um experimento de *vibe-coding* refinado em diversas iterações práticas com vídeos reais. A v0 entrega o fluxo completo ponta a ponta (entrada -> transcrição -> direção por IA -> prévia 720p -> ajustes iterativos -> render 4K -> upload no Google Drive). A partir daqui, o foco é **evolução técnica, arquitetura e novas features**.
+> **Evolução técnica (v0 → v1):** a v0 nasceu como um experimento de *vibe-coding* validado em vídeos reais. Na **v1**, aplicamos conceitos formais de **System Design** (veja o RFC completo em [`docs/architecture/system_design_v1.md`](docs/architecture/system_design_v1.md)): persistência transacional em **SQLite** com versionamento de planos (`/desfazer`) e *checkpoints* de render 4K, arquitetura de renderizadores plugáveis (*Strategy Pattern*) com **Remotion** como motor principal e **FFmpeg** para polimento de voz + *fallback* automático.
 
 ---
 
-## Principais Recursos (v0)
+## Principais Recursos (v1)
 
 - **Acesso privado (single-user):** responde exclusivamente ao `ALLOWED_USER_ID` configurado no `.env`, ignorando qualquer outro usuário.
+- **Persistência SQLite + `/desfazer` + Checkpoints (`core/state_store.py`):** estado do projeto, fila de jobs e histórico completo de versões do `EditPlan` (`v1`, `v2`, ...) sobrevivem a reinícios; se o upload do 4K no Drive falhar por oscilação de rede, basta reaprovar para retomar apenas o upload sem re-renderizar.
 - **Entrada flexível:** recebe vídeos diretamente no Telegram (≤ 20 MB) ou via link do **Google Drive** (para vídeos maiores / 4K), inclusive vídeos mudos (`has_audio=False`).
 - **Transcrição local acelerada (Faster-Whisper):** extrai *word-level timestamps* de vídeos e transcreve pedidos enviados por áudio de voz no Telegram (CUDA automático com *fallback* para CPU `int8`).
 - **Diretor de Edição com Gemini Flash (auto-discovery + cascata):** descobre automaticamente os modelos `gemini-*-flash` mais recentes disponíveis na conta e faz *failover* automático em caso de pico (`503`/`504`/`429`), usando *Structured Outputs* (Pydantic JSON Schema).
-- **Motor FFmpeg assíncrono:**
-  - *Jump cuts* sem dessincronia A/V (`trim`/`atrim` + `concat`) com opção de zoom alternado sutil (105%–110%).
-  - Enquadramento `16:9`, `9:16` (crop centralizado/lateral) ou original.
-  - Color grading *Clean Lo-Fi* (*faded blacks*) + grão analógico 35mm.
-  - Tratamento de voz (EQ quente + compressor suave + `loudnorm`).
-  - Legendas `.ass` com quebra inteligente (`WrapStyle: 0`), destaque palavra-por-palavra sincronizado, revisão ortográfica automática (`subtitle_replacements`), palavras de impacto (`impact_word`) alinhadas ao milissegundo falado e janela de abertura animada caractere-por-caractere com som de digitação + assinatura configurável (`WATERMARK_TEXT`).
-  - Mixagem de BGM, SFX e overlays/imagens indexados das suas pastas do Google Drive.
-  - Progresso em tempo real (`0% -> 100%`) no terminal e no Telegram.
-- **Fluxo iterativo de aprovação:** envia prévia rápida em **720p** no Telegram -> aceita ajustes ilimitados por texto ou áudio sem reenviar o vídeo -> após aprovação, renderiza em **4K** (CPU `libx264` ou GPU `h264_nvenc`) e faz **upload resumível para o Google Drive**, devolvendo o link no chat e limpando os temporários locais.
+- **Motor Principal Remotion (`renderers/remotion_renderer.py` + `remotion/`):**
+  - Motion graphics em React/TypeScript com física `spring()`, *glassmorphism* (`TerminalIntro`), diálogo 16-bit (`RpgIntro`), legendas animadas palavra-por-palavra (`AnimatedCaptions`), palavras de impacto cinéticas (`ImpactWords`) e assinatura (`Watermark`).
+  - Servidor HTTP local efêmero (`EphemeralMediaServer`) com suporte completo a `Range` (`206 Partial Content`) e whitelist estrita de arquivos.
+  - Prévia rápida em **720p** (`--scale=0.6667 --crf=28`) e exportação **4K real** (`--scale=2 --crf=18`).
+- **Motor FFmpeg (`renderers/ffmpeg_renderer.py` + `video_engine.py`):** pré-processa a trilha de voz (`equalizer` + `acompressor` + `loudnorm`) e atua como *fallback* automático caso `RENDER_FALLBACK_TO_FFMPEG=true` (ou motor único se `RENDER_ENGINE=ffmpeg`).
 - **Presets de 1 clique (`brand_presets.json`):** envie um vídeo sem legenda e escolha entre **Padrão YouTube (16:9)** ou **Padrão Shorts (9:16)**.
 
 ---
@@ -28,10 +25,21 @@ Bot local em Python 3.12 que atua como editor de vídeo automatizado por IA dire
 ## Arquitetura do Projeto
 
 ```text
-├── bot.py                        # Bot Telegram assíncrono (long-polling, ConversationHandler)
-├── config.py                     # Carregamento do .env, caminhos e logging
-├── check_env.py                  # Validador de ambiente (Python, FFmpeg/FFprobe, GPU, .env, OAuth)
+├── bot.py                        # Bot Telegram assíncrono (long-polling, ConversationHandler, /desfazer)
+├── config.py                     # Carregamento do .env, caminhos, RENDER_ENGINE e logging
+├── check_env.py                  # Validador de ambiente (Python, FFmpeg, Node/Remotion, GPU, .env, OAuth)
 ├── models.py                     # Schemas Pydantic (Transcript, EditPlan, Cues, ProjectState)
+├── core/
+│   └── state_store.py            # SQLite (WAL): projetos, versões de EditPlan, checkpoints e render_jobs
+├── renderers/
+│   ├── base.py                   # Interface BaseVideoRenderer (Strategy Pattern)
+│   ├── factory.py                # Seleção automática Remotion / FFmpeg
+│   ├── media_server.py           # Servidor HTTP efêmero local com Range (206) e whitelist
+│   ├── remotion_renderer.py      # Orquestrador CLI Remotion + pré-processamento de voz + fallback
+│   └── ffmpeg_renderer.py        # Adapter FFmpeg legado / fallback
+├── remotion/                     # Subprojeto React/TypeScript (MainVideo, TerminalIntro, RpgIntro, Captions...)
+├── docs/architecture/
+│   └── system_design_v1.md       # RFC de arquitetura, RF/RNF, ADRs e roadmap da v1
 ├── transcriber.py                # Faster-Whisper (CUDA/CPU) via PCM WAV + numpy
 ├── ai_director.py                # Google GenAI com cascata automática de Gemini Flash
 ├── subtitle_builder.py           # Remapeamento pós-corte, revisão ortográfica e geração .ass
@@ -43,7 +51,7 @@ Bot local em Python 3.12 que atua como editor de vídeo automatizado por IA dire
 ├── .env.example                  # Template de variáveis de ambiente
 ├── assets_sources.example.json   # Template de pastas do Google Drive
 ├── brand_presets.example.json    # Template de presets 16:9 e 9:16
-├── requirements.txt              # Dependências fixadas
+├── requirements.txt              # Dependências Python fixadas
 └── tests/                        # Suíte de testes unitários (pytest)
 ```
 
@@ -67,7 +75,7 @@ python --version
 ffmpeg -version
 ```
 
-### 2. Clonar e instalar dependências
+### 2. Clonar e instalar dependências (Python + Remotion)
 
 ```powershell
 git clone <URL_DO_SEU_REPOSITORIO>
@@ -77,6 +85,12 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install --upgrade pip
 pip install -r requirements.txt
+
+# Motor de Motion Graphics (Remotion — requer Node.js 20+)
+cd remotion
+npm install
+npx remotion browser ensure
+cd ..
 ```
 
 > **PowerShell bloqueando `Activate.ps1`?** Libere scripts locais para o seu usuário com:
