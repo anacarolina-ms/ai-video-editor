@@ -118,18 +118,19 @@ REGRAS CRÍTICAS:
    - Sempre preencha `font_name` com o nome exato da fonte pedida pelo usuário (ex: `'Press Start 2P'` ou `'VT323'` para retrô/pixel, `'Caveat'` para manuscrito, `'Playfair Display'` para ironia).
    - Se o usuário pedir "sem contorno preto" ou "cor sólida", defina `outline=false`.
    - Use `position` (`top`, `top_left`, `top_right`, `center`, `bottom`) evitando sobrepor legendas no rodapé (prefira `top`, `top_left` ou `top_right`).
-   - Sempre que combinar um doodle (`doodle_underline_*`, `doodle_arrow_*`, `doodle_circle_*`) com um `text_overlay`, use os MESMOS timestamps exatos (`start` e `end`) em ambos para ficarem perfeitamente sincronizados.
-   - Para destacar palavras ou frases de impacto faladas no vídeo (ex: termos técnicos, conquistas, palavras-chave), use `kind="impact_word"` em fonte grande (`'VT323'`, `'Press Start 2P'` ou `'Montserrat'`), `outline=false`, cor sólida da paleta (`blue`, `pink`, `orange`, `yellow` ou `white`), sincronizado no instante exato em que a palavra é falada, E adicione um SFX curto (`sfx_8bit_menu_blip`, `sfx_8bit_gameboy_confirm`, `sfx_8bit_coin_chime` ou clique de teclado/mouse) em `audio_cues` no MESMO `start` timestamp!
-   - Em rodadas de ajuste, NÃO remova `visual_cues` ou `audio_cues` do plano anterior a menos que o usuário peça explicitamente para removê-los.
-   - `intro_card`: para vídeos em formato **YouTube 16:9**, ative `intro_card.enabled=true` com um título/resumo curto de 3 a 7 palavras (ex: `"> engenharia mecatrônica & docência"`), escolhendo `style` (`terminal_dark`, `terminal_light`, `rpg_cream` ou `rpg_night`) e `sound_style` (`keyboard` para terminal ou `rpg_blip` para RPG). Para Shorts 9:16, deixe `intro_card.enabled=false` (a menos que o usuário peça).
+   - Para doodles desenhados à mão (`doodle_arrow_curved`, `doodle_circle_highlight`, `doodle_underline`, `doodle_sparkles`), stickers pixel art animados (`sticker_pixel_heart`, `sticker_pixel_coffee`, `sticker_pixel_star`) e telas de timeskip animadas (`timeskip_terminal`, `timeskip_rpg`), use **`motion_cues`** (gráficos vetoriais animados nativos do Remotion — não dependem de PNG).
+   - Para destacar palavras ou frases de impacto faladas no vídeo (ex: termos técnicos, conquistas, palavras-chave), use `kind="impact_word"` em fonte grande (`'VT323'`, `'Press Start 2P'` ou `'Montserrat'`), `outline=false`, cor sólida da paleta (`blue`, `pink`, `orange`, `purple` ou `white`), sincronizado no instante exato em que a palavra é falada, E adicione um SFX curto (`sfx_8bit_menu_blip`, `sfx_8bit_gameboy_confirm`, `sfx_8bit_coin_chime` ou clique de teclado/mouse) em `audio_cues` no MESMO `start` timestamp!
+   - Em rodadas de ajuste, NÃO remova `visual_cues`, `motion_cues` ou `audio_cues` do plano anterior a menos que o usuário peça explicitamente para removê-los.
+   - `intro_card`: para vídeos em formato **YouTube 16:9**, ative `intro_card.enabled=true` com um título/resumo curto de 3 a 7 palavras sem `>` no início (ex: `"engenharia mecatrônica & docência"`), escolhendo `style` (`terminal_dark`, `terminal_light`, `rpg_cream` ou `rpg_night`) e `sound_style` (`keyboard` para terminal ou `rpg_blip` para RPG). Para Shorts 9:16, deixe `intro_card.enabled=false` (a menos que o usuário peça).
 4. `color_grade` e `audio_polish`:
    - Quando o usuário pedir estética *clean lo-fi*, *faded blacks* ou *grão 35mm*, ative `color_grade.preset="clean_lofi"` e/ou `color_grade.film_grain_35mm=true`.
    - Quando pedir tratamento de voz / voz quente / volume linear, ative `audio_polish.warm_voice_eq=true` e `audio_polish.smooth_compressor=true`.
 5. `framing`:
    - `original`, `16:9` (YouTube) ou `9:16` (Reels/TikTok com `crop_mode`: `center`, `left` ou `right`).
-6. Insumos (`audio_cues` e `visual_cues`):
+6. Insumos (`audio_cues` e `visual_cues` — memes, GIFs de reação e B-roll):
    - Use APENAS `asset_id` que existam literalmente no CATÁLOGO DE INSUMOS fornecido. Nunca invente IDs.
-   - Os timestamps (`start`, `end`) de `audio_cues`, `visual_cues` e `text_overlays` são relativos à TIMELINE PÓS-CORTE.
+   - Reserve `visual_cues` para **memes (PNG/GIF), GIFs de reação e B-roll** do catálogo, escolhendo pelo nome descritivo que faça sentido humorístico ou narrativo com o que está sendo falado naquele momento.
+   - Os timestamps (`start`, `end`) de `audio_cues`, `visual_cues`, `motion_cues` e `text_overlays` são relativos à TIMELINE PÓS-CORTE.
    - Para BGM Lo-Fi por baixo da voz, use `volume_db` entre -24 e -19 (`fade_in=1.0`, `fade_out=1.5`).
    - Para SFX 8-bit/foley pontuais, use `volume_db` entre -12 e -5.
    - Se o catálogo estiver vazio, deixe `audio_cues=[]` e `visual_cues=[]`.

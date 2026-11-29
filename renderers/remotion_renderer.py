@@ -112,6 +112,7 @@ def build_remotion_props(
     assets_manager: AssetsManager,
     polished_audio_path: Path | None = None,
     typing_audio_path: Path | None = None,
+    gif_mp4_overrides: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     """Constrói o dicionário JSON de props consumido pela composição ``MainVideo``."""
     plan: EditPlan = request.plan
@@ -174,10 +175,11 @@ def build_remotion_props(
         for ov in snapped_plan.text_overlays
     ]
 
-    # 4. Visual cues (B-roll, stickers, overlays)
+    # 4. Visual cues (B-roll, memes, GIFs animados convertidos para MP4)
+    gif_overrides = gif_mp4_overrides or {}
     visual_cues_props: list[dict[str, Any]] = []
     for cue in snapped_plan.visual_cues:
-        asset_path = assets_manager.resolve_asset_path(cue.asset_id)
+        asset_path = gif_overrides.get(cue.asset_id) or assets_manager.resolve_asset_path(cue.asset_id)
         if asset_path is None or not asset_path.is_file():
             continue
         is_video = asset_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}
@@ -192,6 +194,20 @@ def build_remotion_props(
                 "scale": cue.scale_ratio,
             }
         )
+
+    # 4b. Motion cues (doodles, stickers pixel art e timeskips vetoriais animados em React/SVG)
+    motion_cues_props = [
+        {
+            "kind": mc.kind,
+            "startSec": round(mc.start, 3),
+            "endSec": round(min(total_duration, max(mc.start + 0.2, mc.end)), 3),
+            "position": mc.position,
+            "accentColor": mc.accent_color,
+            "scale": mc.scale,
+            "text": mc.text,
+        }
+        for mc in snapped_plan.motion_cues
+    ]
 
     # 5. Áudio: BGM + SFX (convertendo volume_db em ganho linear)
     bgm_prop: dict[str, Any] | None = None
@@ -259,6 +275,7 @@ def build_remotion_props(
         "watermarkText": watermark_text,
         "textOverlays": text_overlays_props,
         "visualCues": visual_cues_props,
+        "motionCues": motion_cues_props,
         "sfxCues": sfx_props,
         "fonts": fonts_props,
         "fontWeights": font_weights_map,
@@ -411,6 +428,56 @@ class RemotionRenderer(BaseVideoRenderer):
                 )
             raise
 
+    async def _prepare_gif_cues(
+        self,
+        request: RenderRequest,
+        work_dir: Path,
+    ) -> dict[str, Path]:
+        """Converte GIFs animados de `visual_cues` para MP4 determinístico para `<OffthreadVideo>`."""
+        overrides: dict[str, Path] = {}
+        ffmpeg_bin = _find_ffmpeg()
+
+        for idx, cue in enumerate(request.plan.visual_cues):
+            if cue.asset_id in overrides:
+                continue
+            asset_path = self._assets_manager.resolve_asset_path(cue.asset_id)
+            if asset_path is None or asset_path.suffix.lower() != ".gif" or not asset_path.is_file():
+                continue
+
+            dur = max(0.5, cue.end - cue.start + 0.5)
+            out_mp4 = work_dir / f"gif_{idx}_{asset_path.stem[:24]}.mp4"
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-stream_loop",
+                "-1",
+                "-i",
+                str(asset_path),
+                "-t",
+                f"{dur:.2f}",
+                "-vf",
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(out_mp4),
+            ]
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await proc.communicate()
+            if proc.returncode == 0 and out_mp4.is_file():
+                overrides[cue.asset_id] = out_mp4
+            else:
+                logger.warning("Falha ao converter GIF %s para MP4; mantendo arquivo original.", asset_path.name)
+
+        return overrides
+
     async def _render_with_remotion(
         self,
         request: RenderRequest,
@@ -434,6 +501,7 @@ class RemotionRenderer(BaseVideoRenderer):
 
         try:
             polished_audio = await self._preprocess_voice_audio(request, work_dir)
+            gif_overrides = await self._prepare_gif_cues(request, work_dir)
             if request.plan.intro_card.enabled and request.plan.intro_card.text.strip():
                 typing_audio = work_dir / "intro_typing.wav"
                 generate_typewriter_wav(request.plan.intro_card, typing_audio)
@@ -446,6 +514,7 @@ class RemotionRenderer(BaseVideoRenderer):
                     assets_manager=self._assets_manager,
                     polished_audio_path=polished_audio,
                     typing_audio_path=typing_audio,
+                    gif_mp4_overrides=gif_overrides,
                 )
                 props_path.write_text(
                     json.dumps(props, ensure_ascii=False, indent=2),

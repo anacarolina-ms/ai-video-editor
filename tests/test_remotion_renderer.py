@@ -16,6 +16,7 @@ from models import (
     EditPlan,
     FramingConfig,
     IntroCardConfig,
+    MotionGraphicCue,
     SubtitleConfig,
     SubtitleReplacement,
     Transcript,
@@ -144,6 +145,15 @@ def test_build_remotion_props_remaps_words_and_alternates_zoom(tmp_path: Path) -
         subtitles=SubtitleConfig(enabled=True, style="reels_yellow", accent_color="pink"),
         subtitle_replacements=[SubtitleReplacement(wrong="remocao", correct="Remotion")],
         intro_card=IntroCardConfig(enabled=True, style="terminal_dark", text="hello world"),
+        motion_cues=[
+            MotionGraphicCue(
+                kind="doodle_arrow_curved",
+                start=1.0,
+                end=2.5,
+                position="top_right",
+                accent_color="pink",
+            )
+        ],
     )
     request = RenderRequest(
         project_id="proj-test",
@@ -174,6 +184,8 @@ def test_build_remotion_props_remaps_words_and_alternates_zoom(tmp_path: Path) -
     assert props["words"][1]["startMs"] == 2500  # 5.5s - 3.0s cut gap
     assert props["introCard"]["enabled"] is True
     assert props["watermarkText"] == "by creator"
+    assert len(props["motionCues"]) == 1
+    assert props["motionCues"][0]["kind"] == "doodle_arrow_curved"
 
 
 class _StubFallbackRenderer(BaseVideoRenderer):

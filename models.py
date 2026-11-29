@@ -287,6 +287,42 @@ class VisualAssetCue(BaseModel):
     )
 
 
+class MotionGraphicCue(BaseModel):
+    """Elemento gráfico vetorial animado em React/SVG (doodles, stickers pixel art, timeskips)."""
+
+    kind: Literal[
+        "doodle_arrow_curved",
+        "doodle_circle_highlight",
+        "doodle_underline",
+        "doodle_sparkles",
+        "sticker_pixel_heart",
+        "sticker_pixel_coffee",
+        "sticker_pixel_star",
+        "timeskip_terminal",
+        "timeskip_rpg",
+    ] = Field(
+        description=(
+            "Gráfico animado nativo do Remotion: "
+            "doodles desenhados à mão (doodle_arrow_curved, doodle_circle_highlight, doodle_underline, doodle_sparkles), "
+            "stickers pixel art (sticker_pixel_heart, sticker_pixel_coffee, sticker_pixel_star) "
+            "ou telas de transição timeskip (timeskip_terminal, timeskip_rpg)."
+        )
+    )
+    start: float = Field(ge=0.0, description="Início em segundos na timeline PÓS-CORTE.")
+    end: float = Field(gt=0.0, description="Fim em segundos na timeline PÓS-CORTE.")
+    position: Literal["top", "top_left", "top_right", "center", "bottom_left", "bottom_right"] = Field(
+        default="top_right",
+        description="Posição na tela (evite cobrir legendas no rodapé central).",
+    )
+    accent_color: AccentColor = Field(default="blue")
+    scale: float = Field(default=1.0, ge=0.4, le=2.0)
+    text: str | None = Field(
+        default=None,
+        max_length=90,
+        description="Texto curto opcional (usado em timeskip_terminal e timeskip_rpg, ex: '2 horas depois...').",
+    )
+
+
 class EditPlan(BaseModel):
     """Plano determinístico de edição retornado pelo Gemini 2.5 Flash."""
 
@@ -307,6 +343,7 @@ class EditPlan(BaseModel):
         description="Lista de correções ortográficas para erros fonéticos do Whisper (PT/EN).",
     )
     text_overlays: list[TextOverlayCue] = Field(default_factory=list)
+    motion_cues: list[MotionGraphicCue] = Field(default_factory=list)
     audio_cues: list[AudioAssetCue] = Field(default_factory=list)
     visual_cues: list[VisualAssetCue] = Field(default_factory=list)
 
@@ -380,6 +417,22 @@ class EditPlan(BaseModel):
                 overlay.model_copy(update={"start": round(start, 3), "end": round(end, 3), "text": overlay.text.strip()})
             )
 
+        motion_cues: list[MotionGraphicCue] = []
+        for mc in self.motion_cues:
+            start = max(0.0, min(mc.start, edited_duration))
+            end = max(0.0, min(mc.end, edited_duration))
+            if end - start < 0.2:
+                continue
+            motion_cues.append(
+                mc.model_copy(
+                    update={
+                        "start": round(start, 3),
+                        "end": round(end, 3),
+                        "text": mc.text.strip() if mc.text else None,
+                    }
+                )
+            )
+
         subtitles = self.subtitles
         if subtitles.style == "none":
             subtitles = subtitles.model_copy(update={"enabled": False})
@@ -390,6 +443,7 @@ class EditPlan(BaseModel):
                 "subtitles": subtitles,
                 "framing": self.framing.model_copy(update={"zoom": round(self.framing.zoom, 3)}),
                 "text_overlays": text_overlays,
+                "motion_cues": motion_cues,
                 "audio_cues": audio_cues,
                 "visual_cues": visual_cues,
             }
