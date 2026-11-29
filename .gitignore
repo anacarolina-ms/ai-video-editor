@@ -1,0 +1,19 @@
+# Credenciais, ambiente e configurações individuais
+.env
+credentials.json
+token.json
+assets_sources.json
+brand_presets.json
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Mídia local, insumos sincronizados e logs
+temp/
+assets/
+*.log

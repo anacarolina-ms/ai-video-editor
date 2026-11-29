@@ -1,0 +1,13 @@
+{
+  "description": "Copie este arquivo para `assets_sources.json` e substitua pelos links/IDs das suas pastas do Google Drive (SFX, BGM, overlays, imagens e fontes).",
+  "folders": [
+    {
+      "id": "SEU_FOLDER_ID_SFX_AQUI",
+      "url": "https://drive.google.com/drive/folders/SEU_FOLDER_ID_SFX_AQUI"
+    },
+    {
+      "id": "SEU_FOLDER_ID_OVERLAYS_AQUI",
+      "url": "https://drive.google.com/drive/folders/SEU_FOLDER_ID_OVERLAYS_AQUI"
+    }
+  ]
+}

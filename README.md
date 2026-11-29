@@ -1,0 +1,165 @@
+# Telegram AI Video Editor Bot (v0)
+
+Bot local em Python 3.12 que atua como editor de vídeo automatizado por IA diretamente no Telegram — combinando **Faster-Whisper**, **Gemini API (`google-genai`)**, **FFmpeg** e **Google Drive API v3** com custo zero de servidor.
+
+> **Sobre esta v0:** este projeto nasceu como um experimento de *vibe-coding* refinado em diversas iterações práticas com vídeos reais. A v0 entrega o fluxo completo ponta a ponta (entrada -> transcrição -> direção por IA -> prévia 720p -> ajustes iterativos -> render 4K -> upload no Google Drive). A partir daqui, o foco é **evolução técnica, arquitetura e novas features**.
+
+---
+
+## Principais Recursos (v0)
+
+- **Acesso privado (single-user):** responde exclusivamente ao `ALLOWED_USER_ID` configurado no `.env`, ignorando qualquer outro usuário.
+- **Entrada flexível:** recebe vídeos diretamente no Telegram (≤ 20 MB) ou via link do **Google Drive** (para vídeos maiores / 4K), inclusive vídeos mudos (`has_audio=False`).
+- **Transcrição local acelerada (Faster-Whisper):** extrai *word-level timestamps* de vídeos e transcreve pedidos enviados por áudio de voz no Telegram (CUDA automático com *fallback* para CPU `int8`).
+- **Diretor de Edição com Gemini Flash (auto-discovery + cascata):** descobre automaticamente os modelos `gemini-*-flash` mais recentes disponíveis na conta e faz *failover* automático em caso de pico (`503`/`504`/`429`), usando *Structured Outputs* (Pydantic JSON Schema).
+- **Motor FFmpeg assíncrono:**
+  - *Jump cuts* sem dessincronia A/V (`trim`/`atrim` + `concat`) com opção de zoom alternado sutil (105%–110%).
+  - Enquadramento `16:9`, `9:16` (crop centralizado/lateral) ou original.
+  - Color grading *Clean Lo-Fi* (*faded blacks*) + grão analógico 35mm.
+  - Tratamento de voz (EQ quente + compressor suave + `loudnorm`).
+  - Legendas `.ass` com quebra inteligente (`WrapStyle: 0`), destaque palavra-por-palavra sincronizado, revisão ortográfica automática (`subtitle_replacements`), palavras de impacto (`impact_word`) alinhadas ao milissegundo falado e janela de abertura animada caractere-por-caractere com som de digitação + assinatura configurável (`WATERMARK_TEXT`).
+  - Mixagem de BGM, SFX e overlays/imagens indexados das suas pastas do Google Drive.
+  - Progresso em tempo real (`0% -> 100%`) no terminal e no Telegram.
+- **Fluxo iterativo de aprovação:** envia prévia rápida em **720p** no Telegram -> aceita ajustes ilimitados por texto ou áudio sem reenviar o vídeo -> após aprovação, renderiza em **4K** (CPU `libx264` ou GPU `h264_nvenc`) e faz **upload resumível para o Google Drive**, devolvendo o link no chat e limpando os temporários locais.
+- **Presets de 1 clique (`brand_presets.json`):** envie um vídeo sem legenda e escolha entre **Padrão YouTube (16:9)** ou **Padrão Shorts (9:16)**.
+
+---
+
+## Arquitetura do Projeto
+
+```text
+├── bot.py                        # Bot Telegram assíncrono (long-polling, ConversationHandler)
+├── config.py                     # Carregamento do .env, caminhos e logging
+├── check_env.py                  # Validador de ambiente (Python, FFmpeg/FFprobe, GPU, .env, OAuth)
+├── models.py                     # Schemas Pydantic (Transcript, EditPlan, Cues, ProjectState)
+├── transcriber.py                # Faster-Whisper (CUDA/CPU) via PCM WAV + numpy
+├── ai_director.py                # Google GenAI com cascata automática de Gemini Flash
+├── subtitle_builder.py           # Remapeamento pós-corte, revisão ortográfica e geração .ass
+├── video_engine.py               # Wrapper FFmpeg assíncrono (720p/4K, progresso, overlays, áudio)
+├── drive_client.py               # Google Drive API v3 (OAuth 2.0, sync de pastas, upload 4K)
+├── assets_manager.py             # Indexação e busca por relevância dos insumos (catalog.json)
+├── sync_assets.py                # CLI para autenticar no Drive e sincronizar suas pastas
+├── build_brand_kit.py            # Gerador opcional de kit inicial (fontes, telas, doodles, SFX, Lo-Fi)
+├── .env.example                  # Template de variáveis de ambiente
+├── assets_sources.example.json   # Template de pastas do Google Drive
+├── brand_presets.example.json    # Template de presets 16:9 e 9:16
+├── requirements.txt              # Dependências fixadas
+└── tests/                        # Suíte de testes unitários (pytest)
+```
+
+---
+
+## Setup Completo (Passo a Passo)
+
+### 1. Pré-requisitos
+
+Instale **Python 3.12** e **FFmpeg** (no Windows, via PowerShell):
+
+```powershell
+winget install -e --id Python.Python.3.12
+winget install -e --id Gyan.FFmpeg
+```
+
+> **Atenção:** prefira **Python 3.12** (evite 3.15+, onde `onnxruntime` pode ainda não possuir *wheels* pré-compiladas). Feche e abra um novo terminal após instalar e confirme:
+
+```powershell
+python --version
+ffmpeg -version
+```
+
+### 2. Clonar e instalar dependências
+
+```powershell
+git clone <URL_DO_SEU_REPOSITORIO>
+cd <PASTA_DO_PROJETO>
+
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+> **PowerShell bloqueando `Activate.ps1`?** Libere scripts locais para o seu usuário com:
+> `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser`
+
+> **Opcional (aceleração CUDA em GPU NVIDIA):** para rodar `faster-whisper` na GPU sem instalar o CUDA Toolkit completo:
+> ```powershell
+> pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
+> ```
+
+### 3. Configurar arquivos locais (não versionados no Git)
+
+Copie os 3 arquivos de exemplo:
+
+```powershell
+Copy-Item .env.example .env
+Copy-Item assets_sources.example.json assets_sources.json
+Copy-Item brand_presets.example.json brand_presets.json
+```
+
+### 4. Obter as credenciais gratuitas
+
+1. **Telegram (`TELEGRAM_BOT_TOKEN` e `ALLOWED_USER_ID`):**
+   - Fale com **@BotFather** -> `/newbot` -> copie o token.
+   - Fale com **@userinfobot** -> copie seu ID numérico.
+2. **Gemini API (`GEMINI_API_KEY`):**
+   - Crie uma chave gratuita em [Google AI Studio](https://aistudio.google.com/apikey).
+3. **Google Drive OAuth 2.0 (`credentials.json`):**
+   - Acesse o [Google Cloud Console](https://console.cloud.google.com/) e crie um projeto.
+   - Em **APIs e Serviços -> Biblioteca**, ative a **Google Drive API**.
+   - Em **Tela de permissão OAuth (Público-alvo)**, configure como **Externo** e adicione **seu próprio e-mail em Usuários de teste**.
+   - Em **Credenciais -> Criar credenciais -> ID do cliente OAuth**, escolha **App para computador (Desktop app)**, baixe o JSON, renomeie para `credentials.json` e salve na raiz do projeto.
+
+Preencha `.env` com suas chaves e, se quiser usar pastas existentes de SFX/overlays no Drive, adicione os links em `assets_sources.json`.
+
+### 5. Validar o ambiente e rodar os testes
+
+```powershell
+python check_env.py
+pytest -v tests/
+```
+
+### 6. Autenticar no Google Drive e sincronizar insumos
+
+```powershell
+python sync_assets.py
+```
+
+Na primeira execução, o navegador abrirá para autorizar sua conta Google e salvará `token.json` localmente.
+
+> **Opcional — gerar um Brand Kit inicial gratuito:** se quiser gerar automaticamente telas de abertura retrô, doodles PNG, SFX 8-bit, loops Lo-Fi CC0 e fontes estáticas do Google Fonts e subir tudo em uma pasta do seu Drive:
+> ```powershell
+> python build_brand_kit.py --generate --download --upload
+> ```
+
+### 7. Rodar o bot
+
+Modo normal:
+```powershell
+python bot.py
+```
+
+Modo **DEBUG** (exibe transcrição completa, prompt enviado ao Gemini, JSON retornado e comando FFmpeg exato):
+```powershell
+$env:LOG_LEVEL="DEBUG"; python bot.py
+```
+
+No Telegram, abra o bot e envie `/start`.
+
+---
+
+## Segurança e Privacidade
+
+- `.env`, `credentials.json`, `token.json`, `assets_sources.json`, `brand_presets.json`, `assets/` e `temp/` estão listados no `.gitignore` e **nunca** devem ser commitados.
+- Todos os comandos FFmpeg/FFprobe são executados via lista de argumentos (`create_subprocess_exec`, sem `shell=True`).
+- O bot ignora silenciosamente mensagens e callbacks de qualquer usuário cujo ID seja diferente de `ALLOWED_USER_ID`.
+
+---
+
+## Roadmap (Próximas Evoluções)
+
+- [ ] Fila de múltiplos vídeos enviados em lote.
+- [ ] Suporte a Split Screen (2–3 faixas) nativo para Shorts 9:16.
+- [ ] Cache inteligente e download sob demanda de insumos do Drive.
+- [ ] Interface web/painel local opcional para pré-visualizar e editar o `EditPlan` JSON.
+- [ ] Testes de integração end-to-end com vídeo sintético gerado via FFmpeg.
