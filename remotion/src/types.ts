@@ -81,6 +81,27 @@ export interface VisualCueProp {
   scale: number;
 }
 
+export type MotionAssetKind =
+  | "doodle_arrow_curved"
+  | "doodle_circle_highlight"
+  | "doodle_underline"
+  | "doodle_sparkles"
+  | "sticker_pixel_heart"
+  | "sticker_pixel_coffee"
+  | "sticker_pixel_star"
+  | "timeskip_terminal"
+  | "timeskip_rpg";
+
+export interface MotionCueProp {
+  kind: MotionAssetKind;
+  startSec: number;
+  endSec: number;
+  position: "top" | "top_left" | "top_right" | "center" | "bottom_left" | "bottom_right";
+  accentColor: AccentColorName;
+  scale: number;
+  text?: string | null;
+}
+
 export interface AudioCueProp {
   url: string;
   startSec: number;
@@ -130,8 +151,11 @@ export type MainVideoProps = {
   /** Kinetic impact words & stylized text overlays. */
   textOverlays: TextOverlayProp[];
 
-  /** B-roll, stickers, memes, timeskip cards. */
+  /** B-roll, memes, GIFs, overlays. */
   visualCues: VisualCueProp[];
+
+  /** Procedural animated React/SVG doodles, pixel stickers, and timeskip cards. */
+  motionCues: MotionCueProp[];
 
   /** Background music & sound effects. */
   bgm?: {
@@ -200,6 +224,7 @@ export const DEFAULT_MAIN_VIDEO_PROPS: MainVideoProps = {
   watermarkText: "",
   textOverlays: [],
   visualCues: [],
+  motionCues: [],
   sfxCues: [],
   fonts: [],
   fontWeights: {},

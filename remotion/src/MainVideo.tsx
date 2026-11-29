@@ -11,6 +11,7 @@ import {
 } from "remotion";
 import { AnimatedCaptions } from "./components/AnimatedCaptions";
 import { ImpactWords } from "./components/ImpactWords";
+import { MotionAssets } from "./components/MotionAssets";
 import { RpgIntro } from "./components/RpgIntro";
 import { TerminalIntro } from "./components/TerminalIntro";
 import { Watermark } from "./components/Watermark";
@@ -255,6 +256,7 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         </Sequence>
       )}
 
+      <MotionAssets cues={props.motionCues || []} />
       <ImpactWords overlays={props.textOverlays} fontWeights={props.fontWeights} />
       <AnimatedCaptions
         words={props.words}
