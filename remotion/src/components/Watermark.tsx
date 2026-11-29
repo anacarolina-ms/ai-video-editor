@@ -33,10 +33,11 @@ export const Watermark: React.FC<WatermarkProps> = ({ text, durationFrames }) =>
       <span
         style={{
           fontFamily: "'VT323', monospace",
-          fontSize: isVertical ? 54 : 58,
+          fontSize: isVertical ? 58 : 64,
+          fontWeight: 400,
           color: "#FFFFFF",
-          letterSpacing: "0.06em",
-          textShadow: "0 3px 12px rgba(0, 0, 0, 0.45)",
+          letterSpacing: "0.08em",
+          textShadow: "0 0 14px rgba(255, 110, 199, 0.55), 0 3px 12px rgba(0, 0, 0, 0.55)",
         }}
       >
         {text}

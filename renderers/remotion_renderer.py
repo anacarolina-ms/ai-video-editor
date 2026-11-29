@@ -31,17 +31,17 @@ _PROGRESS_FRAMES_RE = re.compile(r"Rendered\s+(\d+)/(\d+)", re.IGNORECASE)
 
 # Mapeamento de arquivos TTF conhecidos do Brand Kit -> (family, weight, style)
 _FONT_FILENAME_MAP: list[tuple[str, str, str, str]] = [
-    ("montserrat-bold", "Montserrat", "800", "normal"),
-    ("montserrat-medium", "Montserrat", "600", "normal"),
-    ("montserrat", "Montserrat", "400", "normal"),
-    ("inter", "Inter", "400", "normal"),
-    ("jetbrainsmono", "JetBrains Mono", "500", "normal"),
-    ("vt323", "VT323", "400", "normal"),
-    ("pressstart2p", "Press Start 2P", "400", "normal"),
-    ("caveat", "Caveat", "700", "normal"),
-    ("patrickhand", "Patrick Hand", "400", "normal"),
-    ("playfairdisplay-italic", "Playfair Display", "700", "italic"),
-    ("playfairdisplay", "Playfair Display", "700", "normal"),
+    ("montserrat-bold", "Montserrat", "700 900", "normal"),
+    ("montserrat-medium", "Montserrat", "500 600", "normal"),
+    ("montserrat", "Montserrat", "100 400", "normal"),
+    ("inter", "Inter", "100 900", "normal"),
+    ("jetbrainsmono", "JetBrains Mono", "100 900", "normal"),
+    ("vt323", "VT323", "100 900", "normal"),
+    ("pressstart2p", "Press Start 2P", "100 900", "normal"),
+    ("caveat", "Caveat", "100 900", "normal"),
+    ("patrickhand", "Patrick Hand", "100 900", "normal"),
+    ("playfairdisplay-italic", "Playfair Display", "100 900", "italic"),
+    ("playfairdisplay", "Playfair Display", "100 900", "normal"),
 ]
 
 
@@ -274,7 +274,8 @@ def build_remotion_props(
     # 7. Fontes locais
     fonts_props = _discover_brand_fonts(settings.assets_dir, server)
     wm_raw = request.watermark_text or settings.watermark_text
-    watermark_text = wm_raw if plan.intro_card.show_watermark else ""
+    # Exibe a assinatura configurada sempre que houver intro ativa ou show_watermark=True
+    watermark_text = wm_raw if (plan.intro_card.show_watermark or plan.intro_card.enabled) else ""
 
     props: dict[str, Any] = {
         "width": width,

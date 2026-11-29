@@ -60,10 +60,24 @@ const SingleOverlay: React.FC<{ overlay: TextOverlayProp; durationFrames: number
   const isIrony = overlay.kind === "irony_callout";
   const isRetro = overlay.kind === "retro_pixel";
 
+  const fontFamily = resolveFontFamily(overlay);
+  const isPixelFont =
+    fontFamily.includes("VT323") || fontFamily.includes("Press Start 2P");
+
   let fontSize = isVertical ? 54 : 60;
-  if (isImpact) fontSize = isVertical ? 94 : 112;
-  else if (isRetro) fontSize = isVertical ? 40 : 48;
-  else if (overlay.kind === "chapter_handwritten") fontSize = isVertical ? 70 : 78;
+  if (isImpact) {
+    if (fontFamily.includes("Press Start 2P")) {
+      fontSize = isVertical ? 54 : 64;
+    } else if (fontFamily.includes("VT323")) {
+      fontSize = isVertical ? 104 : 124;
+    } else {
+      fontSize = isVertical ? 94 : 112;
+    }
+  } else if (isRetro) {
+    fontSize = isVertical ? 40 : 48;
+  } else if (overlay.kind === "chapter_handwritten") {
+    fontSize = isVertical ? 70 : 78;
+  }
 
   const positionStyle: React.CSSProperties = {
     position: "absolute",
@@ -109,9 +123,9 @@ const SingleOverlay: React.FC<{ overlay: TextOverlayProp; durationFrames: number
     <div style={{ ...positionStyle, opacity: enter * exitOpacity }}>
       <div
         style={{
-          fontFamily: resolveFontFamily(overlay),
+          fontFamily,
           fontSize,
-          fontWeight: isImpact ? 900 : 700,
+          fontWeight: isPixelFont ? 400 : isImpact ? 900 : 700,
           fontStyle: isIrony ? "italic" : "normal",
           color,
           textAlign: "center",
