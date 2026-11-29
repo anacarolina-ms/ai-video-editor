@@ -13,6 +13,7 @@ import json
 import logging
 import sys
 import uuid
+import warnings
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import wraps
@@ -21,6 +22,7 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest, NetworkError, TimedOut
+from telegram.warnings import PTBUserWarning
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -459,7 +461,7 @@ class EditorBotApp:
             quality="preview_720p",
             engine=self.renderer.name,
         )
-        self.state_store.mark_job_running(job_id)
+        self.state_store.update_render_job(job_id, status="RUNNING")
 
         request = RenderRequest(
             project_id=project.project_id,
@@ -475,9 +477,14 @@ class EditorBotApp:
 
         try:
             render_result = await self.renderer.render(request)
-            self.state_store.mark_job_completed(job_id, str(render_result.output_path.resolve()))
+            self.state_store.update_render_job(
+                job_id,
+                status="COMPLETED",
+                engine=render_result.engine_used,
+                output_path=str(render_result.output_path.resolve()),
+            )
         except Exception as exc:
-            self.state_store.mark_job_failed(job_id, str(exc))
+            self.state_store.update_render_job(job_id, status="FAILED", error_message=str(exc))
             raise
 
         if project.latest_preview_path:
@@ -799,7 +806,7 @@ class EditorBotApp:
                 quality="final_4k",
                 engine=self.renderer.name,
             )
-            self.state_store.mark_job_running(job_id)
+            self.state_store.update_render_job(job_id, status="RUNNING")
 
             async def _on_4k_progress(pct: int) -> None:
                 nonlocal status_msg
@@ -826,9 +833,14 @@ class EditorBotApp:
                     request,
                     progress_callback=_on_4k_progress,
                 )
-                self.state_store.mark_job_completed(job_id, str(render_result.output_path.resolve()))
+                self.state_store.update_render_job(
+                    job_id,
+                    status="COMPLETED",
+                    engine=render_result.engine_used,
+                    output_path=str(render_result.output_path.resolve()),
+                )
             except Exception as exc:
-                self.state_store.mark_job_failed(job_id, str(exc))
+                self.state_store.update_render_job(job_id, status="FAILED", error_message=str(exc))
                 raise
 
             final_path = render_result.output_path
@@ -922,6 +934,7 @@ class EditorBotApp:
             .build()
         )
 
+        warnings.filterwarnings("ignore", category=PTBUserWarning, message=r".*per_message=False.*")
         conv_handler = ConversationHandler(
             entry_points=[
                 CommandHandler("start", self._authorized_only(self.cmd_start)),
