@@ -200,7 +200,7 @@ class EditorBotApp:
             "formato 9:16 com legenda amarela estilo Reels, SFX e overlays).\n\n"
             f"📦 {assets_info}\n"
             f"⚙️ Motor de renderização: `{self.renderer.name}`\n\n"
-            "Comandos úteis: `/status`, `/desfazer`, `/insumos`, `/sync_assets`, `/cancelar`",
+            "Comandos úteis: `/status`, `/retomar`, `/desfazer`, `/insumos`, `/sync_assets`, `/cancelar`",
             parse_mode="Markdown",
         )
         return WAITING_VIDEO
@@ -273,6 +273,94 @@ class EditorBotApp:
             await update.effective_message.reply_text(cancel_text)
         return WAITING_VIDEO
 
+    async def cmd_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+        """Retoma o projeto ativo salvo no SQLite (mesmo após reinício ou queda de rede)."""
+        if not update.effective_user or not update.effective_message:
+            return WAITING_VIDEO
+
+        user_id = update.effective_user.id
+        project = self._load_project(user_id)
+        if not project:
+            await update.effective_message.reply_text(
+                "Nenhum projeto ativo no checkpoint. Envie um vídeo ou link do Google Drive para começar!"
+            )
+            return WAITING_VIDEO
+
+        checkpoint = self.state_store.get_project_checkpoint(project.project_id) or {}
+        stage = checkpoint.get("stage") or "TRANSCRIBED"
+        preview_str = checkpoint.get("latest_preview_path") or project.latest_preview_path
+        version_count = max(1, self.state_store.count_plan_versions(project.project_id))
+
+        # Se já existe uma prévia 720p renderizada em disco, reenvia sem re-renderizar!
+        if preview_str and Path(preview_str).is_file() and project.current_plan:
+            preview_path = Path(preview_str)
+            await update.effective_message.reply_text(
+                f"♻️ Retomando projeto `{project.project_id}` (estágio: {stage}, v{version_count})...\n"
+                "Reenviando a prévia 720p já renderizada sem gastar tempo renderizando de novo!"
+            )
+            caption = (
+                f"♻️ Prévia 720p retomada (v{version_count})!\n\n"
+                f"📋 Resumo: {project.current_plan.summary_pt}\n"
+                f"• Duração: {project.metadata.duration:.1f}s → {project.current_plan.edited_duration:.1f}s\n\n"
+                "Responda 'aprovar' para renderizar em 4K, envie novos ajustes ou use /desfazer!"
+            )
+            for attempt in range(1, 4):
+                try:
+                    with preview_path.open("rb") as video_file:
+                        await update.effective_message.reply_video(
+                            video=video_file,
+                            caption=caption[:1024],
+                            supports_streaming=True,
+                            reply_markup=self._approval_keyboard(can_undo=version_count > 1),
+                        )
+                    break
+                except (NetworkError, TimedOut):
+                    if attempt == 3:
+                        raise
+                    await asyncio.sleep(2 * attempt)
+            return WAITING_APPROVAL
+
+        if project.current_plan:
+            await update.effective_message.reply_text(
+                f"♻️ Projeto `{project.project_id}` retomado (v{version_count}, estágio: {stage}).\n"
+                "Envie um novo ajuste, responda 'aprovar' para renderizar em 4K ou use /desfazer.",
+                reply_markup=self._approval_keyboard(can_undo=version_count > 1),
+            )
+            return WAITING_APPROVAL
+
+        if Path(project.raw_video_path).is_file():
+            await update.effective_message.reply_text(
+                f"♻️ Projeto `{project.project_id}` retomado ({project.metadata.width}x{project.metadata.height}, "
+                f"{project.metadata.duration:.1f}s).\n"
+                "Envie suas instruções de edição ou escolha um preset abaixo:",
+                reply_markup=self._presets_keyboard(),
+            )
+            return WAITING_INSTRUCTIONS
+
+        await update.effective_message.reply_text(
+            "⚠️ O vídeo bruto desse projeto não está mais em disco. Envie um novo vídeo para começar."
+        )
+        self.state_store.close_active_project(user_id, stage="CANCELLED")
+        return WAITING_VIDEO
+
+    async def handle_resume_or_prompt(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+        """Retoma automaticamente o projeto do SQLite se o usuário mandar texto/áudio após reinício."""
+        if not update.effective_user or not update.effective_message:
+            return WAITING_VIDEO
+
+        project = self._load_project(update.effective_user.id)
+        if not project:
+            await update.effective_message.reply_text(
+                "Envie um vídeo (até 20 MB) ou um link do Google Drive para iniciar um novo projeto."
+            )
+            return WAITING_VIDEO
+
+        if project.current_plan:
+            return await self.handle_approval_or_adjustment(update, context)
+        if Path(project.raw_video_path).is_file():
+            return await self.handle_instructions(update, context)
+        return await self.cmd_resume(update, context)
+
     # ------------------------------------------------------------------
     # Etapa 1: Recebimento do vídeo bruto (Telegram <= 20 MB ou Drive)
     # ------------------------------------------------------------------
@@ -290,6 +378,7 @@ class EditorBotApp:
         status_msg = None
         raw_path: Path | None = None
         project_id = uuid.uuid4().hex[:10]
+        project_persisted = False
 
         try:
             msg = update.effective_message
@@ -376,6 +465,7 @@ class EditorBotApp:
                 metadata=metadata,
                 transcript=transcript,
             )
+            project_persisted = True
 
             # Se o usuário já enviou as instruções na legenda (caption) do vídeo, processa direto!
             initial_caption = (msg.caption or "").strip()
@@ -400,6 +490,16 @@ class EditorBotApp:
 
         except Exception as exc:
             logger.exception("Erro ao receber/processar vídeo bruto")
+            if project_persisted:
+                active = self._load_project(user_id)
+                next_state = WAITING_APPROVAL if (active and active.current_plan) else WAITING_INSTRUCTIONS
+                await self._send_or_edit_status(
+                    update,
+                    f"⚠️ Ocorreu uma falha após salvar seu projeto no checkpoint:\n{exc}\n\n"
+                    "👉 Use /retomar para continuar exatamente de onde parou sem perder nada!",
+                    status_msg,
+                )
+                return next_state
             cleanup_paths(raw_path)
             await self._send_or_edit_status(
                 update,
@@ -950,19 +1050,30 @@ class EditorBotApp:
         conv_handler = ConversationHandler(
             entry_points=[
                 CommandHandler("start", self._authorized_only(self.cmd_start)),
+                CommandHandler("retomar", self._authorized_only(self.cmd_resume)),
                 MessageHandler(
                     (filters.VIDEO | filters.Document.VIDEO | filters.Regex(r"drive\.google\.com")),
                     self._authorized_only(self.handle_video_input),
                 ),
+                MessageHandler(
+                    ((filters.TEXT & ~filters.COMMAND) | filters.VOICE | filters.AUDIO),
+                    self._authorized_only(self.handle_resume_or_prompt),
+                ),
             ],
             states={
                 WAITING_VIDEO: [
+                    CommandHandler("retomar", self._authorized_only(self.cmd_resume)),
                     MessageHandler(
-                        (filters.VIDEO | filters.Document.VIDEO | (filters.TEXT & ~filters.COMMAND)),
+                        (filters.VIDEO | filters.Document.VIDEO | filters.Regex(r"drive\.google\.com")),
                         self._authorized_only(self.handle_video_input),
+                    ),
+                    MessageHandler(
+                        ((filters.TEXT & ~filters.COMMAND) | filters.VOICE | filters.AUDIO),
+                        self._authorized_only(self.handle_resume_or_prompt),
                     ),
                 ],
                 WAITING_INSTRUCTIONS: [
+                    CommandHandler("retomar", self._authorized_only(self.cmd_resume)),
                     CallbackQueryHandler(self._authorized_only(self.handle_preset_callback)),
                     MessageHandler(
                         ((filters.TEXT & ~filters.COMMAND) | filters.VOICE | filters.AUDIO),
@@ -970,6 +1081,7 @@ class EditorBotApp:
                     ),
                 ],
                 WAITING_APPROVAL: [
+                    CommandHandler("retomar", self._authorized_only(self.cmd_resume)),
                     CommandHandler("desfazer", self._authorized_only(self.cmd_undo)),
                     CallbackQueryHandler(self._authorized_only(self.handle_callback_query)),
                     MessageHandler(
