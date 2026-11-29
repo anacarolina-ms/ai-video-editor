@@ -4,11 +4,13 @@ import {
   BRAND_PALETTE,
   SubtitleConfigProp,
   WordProp,
+  clampFontWeight,
 } from "../types";
 
 interface AnimatedCaptionsProps {
   words: WordProp[];
   config: SubtitleConfigProp;
+  fontWeights?: Record<string, number[]>;
 }
 
 interface CaptionPage {
@@ -70,6 +72,7 @@ function buildCaptionPages(
 export const AnimatedCaptions: React.FC<AnimatedCaptionsProps> = ({
   words,
   config,
+  fontWeights,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -152,7 +155,7 @@ export const AnimatedCaptions: React.FC<AnimatedCaptionsProps> = ({
           textAlign: "center",
           fontFamily,
           fontSize,
-          fontWeight: isMinimal ? 600 : 800,
+          fontWeight: clampFontWeight(fontFamily, isMinimal ? 600 : 800, fontWeights),
           lineHeight: 1.22,
           letterSpacing: isMinimal ? "0.01em" : "0.02em",
         }}

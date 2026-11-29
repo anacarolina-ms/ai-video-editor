@@ -142,6 +142,30 @@ export type MainVideoProps = {
 
   /** Custom fonts served from the local brand kit. */
   fonts: FontFaceProp[];
+  /** Real available OS/2 weights per font family (e.g. { VT323: [400], Montserrat: [400, 700] }). */
+  fontWeights: Record<string, number[]>;
+};
+
+export function clampFontWeight(
+  fontFamilyCss: string,
+  desiredWeight: number,
+  fontWeights: Record<string, number[]> | undefined
+): number {
+  if (!fontWeights) return desiredWeight;
+  const primary = fontFamilyCss.split(",")[0]?.replace(/['"]/g, "").trim();
+  if (!primary) return desiredWeight;
+  const available = fontWeights[primary];
+  if (!available || available.length === 0) return desiredWeight;
+  let best = available[0];
+  let bestDiff = Math.abs(desiredWeight - best);
+  for (const w of available) {
+    const diff = Math.abs(desiredWeight - w);
+    if (diff < bestDiff || (diff === bestDiff && w > best)) {
+      best = w;
+      bestDiff = diff;
+    }
+  }
+  return best;
 }
 
 export const DEFAULT_MAIN_VIDEO_PROPS: MainVideoProps = {
@@ -178,4 +202,5 @@ export const DEFAULT_MAIN_VIDEO_PROPS: MainVideoProps = {
   visualCues: [],
   sfxCues: [],
   fonts: [],
+  fontWeights: {},
 };

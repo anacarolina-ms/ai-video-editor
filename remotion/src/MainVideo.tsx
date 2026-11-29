@@ -250,12 +250,17 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
           <Watermark
             text={props.watermarkText}
             durationFrames={watermarkDurationFrames}
+            fontWeights={props.fontWeights}
           />
         </Sequence>
       )}
 
-      <ImpactWords overlays={props.textOverlays} />
-      <AnimatedCaptions words={props.words} config={props.subtitles} />
+      <ImpactWords overlays={props.textOverlays} fontWeights={props.fontWeights} />
+      <AnimatedCaptions
+        words={props.words}
+        config={props.subtitles}
+        fontWeights={props.fontWeights}
+      />
     </AbsoluteFill>
   );
 };

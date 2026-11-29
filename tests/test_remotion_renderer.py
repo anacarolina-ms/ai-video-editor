@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -24,6 +25,7 @@ from models import (
 )
 from renderers.base import BaseVideoRenderer, ProgressCallback, RenderRequest, RenderResult
 from renderers.factory import create_renderer
+from renderers.font_inspector import discover_brand_fonts, read_font_os2_metrics
 from renderers.media_server import EphemeralMediaServer
 from renderers.remotion_renderer import (
     RemotionRenderer,
@@ -231,3 +233,44 @@ def test_create_renderer_factory_selects_engine_and_fallback(tmp_path: Path) -> 
     # Sem remotion/node_modules em tmp_path e fallback=True -> retorna FFmpegRenderer
     renderer = create_renderer(settings, assets_manager)
     assert renderer.name == "ffmpeg"
+
+
+def _make_synthetic_ttf(weight: int, *, italic: bool = False) -> bytes:
+    """Constrói um arquivo SFNT/TTF mínimo contendo apenas a tabela OS/2."""
+    header = struct.pack(">IHHHH", 0x00010000, 1, 16, 0, 0)
+    os2_offset = 12 + 16
+    os2_data = bytearray(68)
+    struct.pack_into(">HhH", os2_data, 0, 4, 500, weight)
+    if italic:
+        struct.pack_into(">H", os2_data, 62, 0x0001)
+    table_record = struct.pack(">4sIII", b"OS/2", 0, os2_offset, len(os2_data))
+    return header + table_record + bytes(os2_data)
+
+
+def test_font_inspector_reads_os2_weights_and_styles(tmp_path: Path) -> None:
+    fonts_dir = tmp_path / "01_Fontes"
+    fonts_dir.mkdir(parents=True)
+
+    vt = fonts_dir / "VT323-Regular.ttf"
+    vt.write_bytes(_make_synthetic_ttf(400))
+
+    mont_reg = fonts_dir / "Montserrat-Regular.ttf"
+    mont_reg.write_bytes(_make_synthetic_ttf(400))
+
+    mont_bold = fonts_dir / "Montserrat-Bold.ttf"
+    mont_bold.write_bytes(_make_synthetic_ttf(700))
+
+    playfair_it = fonts_dir / "PlayfairDisplay-Italic.ttf"
+    playfair_it.write_bytes(_make_synthetic_ttf(600, italic=True))
+
+    assert read_font_os2_metrics(vt) == (400, "normal")
+    assert read_font_os2_metrics(mont_bold) == (700, "normal")
+    assert read_font_os2_metrics(playfair_it) == (600, "italic")
+
+    fonts, weights_map = discover_brand_fonts(tmp_path, lambda p: f"http://local/{p.name}")
+    assert weights_map == {
+        "Montserrat": [400, 700],
+        "Playfair Display": [600],
+        "VT323": [400],
+    }
+    assert len(fonts) == 4

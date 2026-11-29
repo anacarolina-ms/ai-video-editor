@@ -1,12 +1,18 @@
 import React from "react";
 import { interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { clampFontWeight } from "../types";
 
 interface WatermarkProps {
   text: string;
   durationFrames: number;
+  fontWeights?: Record<string, number[]>;
 }
 
-export const Watermark: React.FC<WatermarkProps> = ({ text, durationFrames }) => {
+export const Watermark: React.FC<WatermarkProps> = ({
+  text,
+  durationFrames,
+  fontWeights,
+}) => {
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const isVertical = height > width;
@@ -34,7 +40,7 @@ export const Watermark: React.FC<WatermarkProps> = ({ text, durationFrames }) =>
         style={{
           fontFamily: "'VT323', monospace",
           fontSize: isVertical ? 58 : 64,
-          fontWeight: 400,
+          fontWeight: clampFontWeight("'VT323', monospace", 400, fontWeights),
           color: "#FFFFFF",
           letterSpacing: "0.08em",
           textShadow: "0 0 14px rgba(255, 110, 199, 0.55), 0 3px 12px rgba(0, 0, 0, 0.55)",

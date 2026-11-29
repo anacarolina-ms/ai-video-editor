@@ -6,10 +6,15 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { BRAND_PALETTE, TextOverlayProp } from "../types";
+import {
+  BRAND_PALETTE,
+  TextOverlayProp,
+  clampFontWeight,
+} from "../types";
 
 interface ImpactWordsProps {
   overlays: TextOverlayProp[];
+  fontWeights?: Record<string, number[]>;
 }
 
 function resolveFontFamily(overlay: TextOverlayProp): string {
@@ -31,10 +36,11 @@ function resolveFontFamily(overlay: TextOverlayProp): string {
   }
 }
 
-const SingleOverlay: React.FC<{ overlay: TextOverlayProp; durationFrames: number }> = ({
-  overlay,
-  durationFrames,
-}) => {
+const SingleOverlay: React.FC<{
+  overlay: TextOverlayProp;
+  durationFrames: number;
+  fontWeights?: Record<string, number[]>;
+}> = ({ overlay, durationFrames, fontWeights }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
@@ -61,8 +67,8 @@ const SingleOverlay: React.FC<{ overlay: TextOverlayProp; durationFrames: number
   const isRetro = overlay.kind === "retro_pixel";
 
   const fontFamily = resolveFontFamily(overlay);
-  const isPixelFont =
-    fontFamily.includes("VT323") || fontFamily.includes("Press Start 2P");
+  const desiredWeight = isImpact ? 900 : 700;
+  const resolvedWeight = clampFontWeight(fontFamily, desiredWeight, fontWeights);
 
   let fontSize = isVertical ? 54 : 60;
   if (isImpact) {
@@ -125,7 +131,7 @@ const SingleOverlay: React.FC<{ overlay: TextOverlayProp; durationFrames: number
         style={{
           fontFamily,
           fontSize,
-          fontWeight: isPixelFont ? 400 : isImpact ? 900 : 700,
+          fontWeight: resolvedWeight,
           fontStyle: isIrony ? "italic" : "normal",
           color,
           textAlign: "center",
@@ -143,7 +149,10 @@ const SingleOverlay: React.FC<{ overlay: TextOverlayProp; durationFrames: number
   );
 };
 
-export const ImpactWords: React.FC<ImpactWordsProps> = ({ overlays }) => {
+export const ImpactWords: React.FC<ImpactWordsProps> = ({
+  overlays,
+  fontWeights,
+}) => {
   const { fps } = useVideoConfig();
 
   return (
@@ -160,7 +169,11 @@ export const ImpactWords: React.FC<ImpactWordsProps> = ({ overlays }) => {
             from={from}
             durationInFrames={durationInFrames}
           >
-            <SingleOverlay overlay={overlay} durationFrames={durationInFrames} />
+            <SingleOverlay
+              overlay={overlay}
+              durationFrames={durationInFrames}
+              fontWeights={fontWeights}
+            />
           </Sequence>
         );
       })}

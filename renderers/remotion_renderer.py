@@ -16,6 +16,7 @@ from assets_manager import AssetsManager
 from config import Settings
 from models import EditPlan, VideoMetadata
 from renderers.base import BaseVideoRenderer, ProgressCallback, RenderRequest, RenderResult
+from renderers.font_inspector import discover_brand_fonts
 from renderers.media_server import EphemeralMediaServer
 from subtitle_builder import (
     apply_subtitle_replacements,
@@ -28,21 +29,6 @@ logger = logging.getLogger(__name__)
 
 _PROGRESS_PCT_RE = re.compile(r"(\d{1,3})%")
 _PROGRESS_FRAMES_RE = re.compile(r"Rendered\s+(\d+)/(\d+)", re.IGNORECASE)
-
-# Mapeamento de arquivos TTF conhecidos do Brand Kit -> (family, weight, style)
-_FONT_FILENAME_MAP: list[tuple[str, str, str, str]] = [
-    ("montserrat-bold", "Montserrat", "700 900", "normal"),
-    ("montserrat-medium", "Montserrat", "500 600", "normal"),
-    ("montserrat", "Montserrat", "100 400", "normal"),
-    ("inter", "Inter", "100 900", "normal"),
-    ("jetbrainsmono", "JetBrains Mono", "100 900", "normal"),
-    ("vt323", "VT323", "100 900", "normal"),
-    ("pressstart2p", "Press Start 2P", "100 900", "normal"),
-    ("caveat", "Caveat", "100 900", "normal"),
-    ("patrickhand", "Patrick Hand", "100 900", "normal"),
-    ("playfairdisplay-italic", "Playfair Display", "100 900", "italic"),
-    ("playfairdisplay", "Playfair Display", "100 900", "normal"),
-]
 
 
 def _find_npx() -> str | None:
@@ -116,36 +102,6 @@ def build_remotion_cli_args(
     if concurrency:
         args.append(f"--concurrency={concurrency}")
     return args
-
-
-def _discover_brand_fonts(assets_dir: Path, server: EphemeralMediaServer) -> list[dict[str, str]]:
-    """Registra fontes TTF/OTF locais do Brand Kit no servidor efêmero."""
-    fonts: list[dict[str, str]] = []
-    if not assets_dir.exists():
-        return fonts
-
-    seen: set[tuple[str, str, str]] = set()
-    for font_file in sorted(assets_dir.rglob("*.ttf")):
-        stem_lower = font_file.stem.lower().replace("_", "-")
-        matched = None
-        for prefix, family, weight, style in _FONT_FILENAME_MAP:
-            if stem_lower.startswith(prefix):
-                matched = (family, weight, style)
-                break
-        if matched is None:
-            continue
-        if matched in seen:
-            continue
-        seen.add(matched)
-        fonts.append(
-            {
-                "family": matched[0],
-                "weight": matched[1],
-                "style": matched[2],
-                "url": server.register(font_file),
-            }
-        )
-    return fonts
 
 
 def build_remotion_props(
@@ -271,8 +227,8 @@ def build_remotion_props(
     if typing_audio_path and typing_audio_path.is_file():
         intro_prop["typingAudioUrl"] = server.register(typing_audio_path)
 
-    # 7. Fontes locais
-    fonts_props = _discover_brand_fonts(settings.assets_dir, server)
+    # 7. Fontes locais (lê pesos reais da tabela OS/2 de cada TTF/OTF)
+    fonts_props, font_weights_map = discover_brand_fonts(settings.assets_dir, server.register)
     wm_raw = request.watermark_text or settings.watermark_text
     # Exibe a assinatura configurada sempre que houver intro ativa ou show_watermark=True
     watermark_text = wm_raw if (plan.intro_card.show_watermark or plan.intro_card.enabled) else ""
@@ -305,6 +261,7 @@ def build_remotion_props(
         "visualCues": visual_cues_props,
         "sfxCues": sfx_props,
         "fonts": fonts_props,
+        "fontWeights": font_weights_map,
     }
     if polished_audio_path and polished_audio_path.is_file():
         props["polishedAudioUrl"] = server.register(polished_audio_path)
