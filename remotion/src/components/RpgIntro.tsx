@@ -100,15 +100,19 @@ export const RpgIntro: React.FC<RpgIntroProps> = ({ config }) => {
           }}
         >
           {visibleText}
-          <span
+          <svg
+            width={isVertical ? 18 : 20}
+            height={isVertical ? 14 : 16}
+            viewBox="0 0 12 9"
             style={{
+              display: "inline-block",
               marginLeft: 10,
-              color: accentColor,
+              verticalAlign: "baseline",
               opacity: showTriangle ? 1 : 0,
             }}
           >
-            ▼
-          </span>
+            <polygon points="0,0 12,0 6,9" fill={accentColor} />
+          </svg>
         </div>
       </div>
     </div>
