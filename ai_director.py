@@ -247,11 +247,15 @@ def _format_transcript_for_prompt(transcript: Transcript) -> str:
     return "\n".join(lines)
 
 
-_ORPHAN_SFX_INTENT_RE = re.compile(
-    r"(?:sfx|som|efeito\s+sonoro|barulho|audio|áudio).*(?:sozinho|avulso|solto|sem\s+(?:efeito|imagem|visual|nada)|órfão|orfao)"
-    r"|(?:sozinho|avulso|solto|sem\s+(?:efeito|imagem|visual|nada)).*(?:sfx|som|efeito\s+sonoro|barulho|audio|áudio)",
-    re.IGNORECASE | re.DOTALL,
+_SFX_TERM_RE = re.compile(r"\b(?:sfx|som|efeito\s+sonoro|barulho|audio|áudio)\b", re.IGNORECASE)
+_ORPHAN_TERM_RE = re.compile(
+    r"\b(?:sozinho|avulso|solto|órfão|orfao)\b|sem\s+(?:efeito|imagem|visual|nada)\b",
+    re.IGNORECASE,
 )
+
+
+def _requests_orphan_sfx_removal(instruction: str) -> bool:
+    return bool(_SFX_TERM_RE.search(instruction) and _ORPHAN_TERM_RE.search(instruction))
 
 
 def _visual_event_starts(plan: EditPlan) -> list[float]:
@@ -282,8 +286,7 @@ def prune_orphaned_sfx(
     def _has_visual_partner(t: float) -> bool:
         return any(abs(t - vs) <= tolerance for vs in current_starts)
 
-    # 1. Se o usuário pediu explicitamente para remover SFX tocando sozinho/sem visual, limpa todos os órfãos
-    drop_all_orphans = bool(_ORPHAN_SFX_INTENT_RE.search(user_instruction))
+    drop_all_orphans = _requests_orphan_sfx_removal(user_instruction)
 
     # 2. Se estamos em rodada de ajuste, identifica timestamps de eventos visuais que existiam antes e foram removidos
     removed_visual_starts: list[float] = []

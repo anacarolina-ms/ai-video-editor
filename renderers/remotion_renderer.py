@@ -54,8 +54,32 @@ def _find_ffmpeg() -> str:
     return "ffmpeg"
 
 
-def _find_keyboard_typing_wav(assets_dir: Path) -> Path | None:
-    """Localiza o áudio real de digitação `quick-imac-keyboard.wav` na pasta de assets."""
+_VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
+_VISUAL_POSITION_TO_MODE = {
+    "fullscreen": "fullscreen",
+    "pip_top_right": "pip_top_right",
+    "pip_top_left": "pip_top_left",
+    "pip_bottom_right": "pip_bottom_right",
+    "pip_bottom_left": "pip_bottom_left",
+    "side_left_upper": "side_left_upper",
+    "side_right_upper": "side_right_upper",
+    "side_left_lower": "side_left_lower",
+    "side_right_lower": "side_right_lower",
+    "above_video": "above_video",
+    "below_video": "below_video",
+    "top": "top_overlay",
+    "bottom": "bottom_overlay",
+    "center": "center_overlay",
+}
+
+
+def _find_keyboard_typing_wav(assets_manager: AssetsManager, assets_dir: Path) -> Path | None:
+    """Resolve `quick-imac-keyboard.wav` via catálogo do AssetsManager (fallback para disco)."""
+    asset_id = assets_manager.resolve_asset_id("quick-imac-keyboard")
+    if asset_id:
+        resolved = assets_manager.resolve_asset_path(asset_id)
+        if resolved is not None and resolved.is_file():
+            return resolved
     if not assets_dir.exists():
         return None
     for candidate in assets_dir.rglob("quick-imac-keyboard.wav"):
@@ -118,24 +142,7 @@ def build_remotion_cli_args(
     return args
 
 
-def build_remotion_props(
-    *,
-    request: RenderRequest,
-    server: EphemeralMediaServer,
-    settings: Settings,
-    assets_manager: AssetsManager,
-    polished_audio_path: Path | None = None,
-    typing_audio_path: Path | None = None,
-    gif_mp4_overrides: dict[str, Path] | None = None,
-    audio_wav_overrides: dict[str, Path] | None = None,
-) -> dict[str, Any]:
-    """Constrói o dicionário JSON de props consumido pela composição ``MainVideo``."""
-    plan: EditPlan = request.plan
-    metadata = request.metadata
-    fps = max(24, min(60, round(metadata.fps or 30.0)))
-    width, height = compute_remotion_canvas(metadata, plan.framing.aspect_ratio)
-
-    # 1. Segmentos de corte com timeline acumulada, zoom alternado e câmera dinâmica
+def _build_segments_props(plan: EditPlan) -> tuple[list[dict[str, Any]], float]:
     segments_props: list[dict[str, Any]] = []
     timeline_cursor = 0.0
     prev_end_zoom = 1.0
@@ -146,16 +153,13 @@ def build_remotion_props(
         if camera_motion == "snap_zoom":
             if seg_zoom <= 1.001:
                 seg_zoom = 1.15 if prev_end_zoom <= 1.05 else 1.0
-            zoom_from = prev_end_zoom
-            zoom_to = seg_zoom
+            zoom_from, zoom_to = prev_end_zoom, seg_zoom
         elif camera_motion == "slow_push_in":
-            zoom_from = seg_zoom
-            zoom_to = round(seg_zoom * 1.05, 4)
+            zoom_from, zoom_to = seg_zoom, round(seg_zoom * 1.05, 4)
         else:
             if plan.framing.alternate_cut_zoom and seg_zoom <= 1.001:
                 seg_zoom = 1.07 if idx % 2 == 1 else 1.0
-            zoom_from = seg_zoom
-            zoom_to = seg_zoom
+            zoom_from = zoom_to = seg_zoom
 
         segments_props.append(
             {
@@ -172,94 +176,58 @@ def build_remotion_props(
         prev_end_zoom = zoom_to
         timeline_cursor += dur
 
-    total_duration = max(0.5, timeline_cursor)
-    duration_in_frames = max(1, round(total_duration * fps))
+    return segments_props, max(0.5, timeline_cursor)
 
-    # 2. Palavras remapeadas e revisadas para legendas sincronizadas
-    remapped_words = remap_words_to_edited_timeline(
-        request.words,
-        plan.segments,
-    )
-    if plan.subtitle_replacements:
-        remapped_words = apply_subtitle_replacements(remapped_words, plan.subtitle_replacements)
 
-    words_props = [
-        {
-            "text": w.word,
-            "startMs": max(0, round(w.start * 1000)),
-            "endMs": max(1, round(w.end * 1000)),
-        }
-        for w in remapped_words
-    ]
-
-    # 3. Snap de impact words, PiP/memes, câmera e janelas retrô na mesma timeline exata das legendas
-    snapped_plan = snap_impact_cues_to_words(plan, remapped_words, already_remapped=True)
-    text_overlays_props = [
-        {
-            "text": ov.text,
-            "kind": ov.kind,
-            "fontName": ov.font_name,
-            "outline": ov.outline,
-            "startSec": round(ov.start, 3),
-            "endSec": round(min(total_duration, max(ov.start + 0.2, ov.end)), 3),
-            "position": ov.position,
-            "accentColor": ov.accent_color,
-        }
-        for ov in snapped_plan.text_overlays
-    ]
-
-    # 4. Visual cues (B-roll, memes, PiP flutuantes, GIFs animados convertidos para MP4)
-    gif_overrides = gif_mp4_overrides or {}
-    _VISUAL_POSITION_TO_MODE = {
-        "fullscreen": "fullscreen",
-        "pip_top_right": "pip_top_right",
-        "pip_top_left": "pip_top_left",
-        "pip_bottom_right": "pip_bottom_right",
-        "pip_bottom_left": "pip_bottom_left",
-        "side_left_upper": "side_left_upper",
-        "side_right_upper": "side_right_upper",
-        "side_left_lower": "side_left_lower",
-        "side_right_lower": "side_right_lower",
-        "above_video": "above_video",
-        "below_video": "below_video",
-        "top": "top_overlay",
-        "bottom": "bottom_overlay",
-        "center": "center_overlay",
-    }
+def _build_visual_cues_props(
+    plan: EditPlan,
+    *,
+    total_duration: float,
+    server: EphemeralMediaServer,
+    assets_manager: AssetsManager,
+    gif_overrides: dict[str, Path],
+) -> list[dict[str, Any]]:
     visual_cues_props: list[dict[str, Any]] = []
-    for cue in snapped_plan.visual_cues:
+    for cue in plan.visual_cues:
         asset_path = gif_overrides.get(cue.asset_id) or assets_manager.resolve_asset_path(cue.asset_id)
         if asset_path is None or not asset_path.is_file():
             continue
-        is_video = asset_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}
-        mode = _VISUAL_POSITION_TO_MODE.get(cue.position, "center_overlay")
+        is_video = asset_path.suffix.lower() in _VIDEO_EXTENSIONS
         visual_cues_props.append(
             {
                 "url": server.register(asset_path),
                 "kind": "video" if is_video else "image",
                 "startSec": round(cue.start, 3),
                 "endSec": round(min(total_duration, max(cue.start + 0.2, cue.end)), 3),
-                "mode": mode,
+                "mode": _VISUAL_POSITION_TO_MODE.get(cue.position, "center_overlay"),
                 "scale": cue.scale_ratio,
                 "opacity": cue.opacity,
                 "borderStyle": cue.border_style,
                 "animatePop": cue.animate_pop,
             }
         )
+    return visual_cues_props
 
-    # 4a2. Media grids (grades centralizadas 3x1, 1x3, 2x2, 3x3 de imagens/GIFs/vídeos)
+
+def _build_media_grids_props(
+    plan: EditPlan,
+    *,
+    total_duration: float,
+    server: EphemeralMediaServer,
+    assets_manager: AssetsManager,
+    gif_overrides: dict[str, Path],
+) -> list[dict[str, Any]]:
     media_grids_props: list[dict[str, Any]] = []
-    for grid in snapped_plan.media_grids:
+    for grid in plan.media_grids:
         resolved_items: list[dict[str, Any]] = []
         for aid in grid.asset_ids:
             asset_path = gif_overrides.get(aid) or assets_manager.resolve_asset_path(aid)
             if asset_path is None or not asset_path.is_file():
                 continue
-            is_video = asset_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}
             resolved_items.append(
                 {
                     "url": server.register(asset_path),
-                    "kind": "video" if is_video else "image",
+                    "kind": "video" if asset_path.suffix.lower() in _VIDEO_EXTENSIONS else "image",
                 }
             )
         if not resolved_items:
@@ -278,8 +246,100 @@ def build_remotion_props(
                 "staggerPop": grid.stagger_pop,
             }
         )
+    return media_grids_props
 
-    # 4b. Motion cues (doodles, stickers pixel art e timeskips vetoriais animados em React/SVG)
+
+def _build_audio_props(
+    plan: EditPlan,
+    *,
+    server: EphemeralMediaServer,
+    assets_manager: AssetsManager,
+    audio_overrides: dict[str, Path],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    bgm_prop: dict[str, Any] | None = None
+    sfx_props: list[dict[str, Any]] = []
+    for audio_cue in plan.audio_cues:
+        audio_path = audio_overrides.get(audio_cue.asset_id) or assets_manager.resolve_asset_path(audio_cue.asset_id)
+        if audio_path is None or not audio_path.is_file():
+            continue
+        linear_vol = round(min(2.0, max(0.01, 10 ** (audio_cue.volume_db / 20.0))), 4)
+        if audio_cue.kind == "bgm" and bgm_prop is None:
+            bgm_prop = {"url": server.register(audio_path), "volume": linear_vol}
+        else:
+            sfx_props.append(
+                {
+                    "url": server.register(audio_path),
+                    "startSec": round(audio_cue.start, 3),
+                    "volume": linear_vol,
+                }
+            )
+    return bgm_prop, sfx_props
+
+
+def build_remotion_props(
+    *,
+    request: RenderRequest,
+    server: EphemeralMediaServer,
+    settings: Settings,
+    assets_manager: AssetsManager,
+    polished_audio_path: Path | None = None,
+    typing_audio_path: Path | None = None,
+    gif_mp4_overrides: dict[str, Path] | None = None,
+    audio_wav_overrides: dict[str, Path] | None = None,
+) -> dict[str, Any]:
+    """Constrói o dicionário JSON de props consumido pela composição ``MainVideo``."""
+    plan: EditPlan = request.plan
+    metadata = request.metadata
+    fps = max(24, min(60, round(metadata.fps or 30.0)))
+    width, height = compute_remotion_canvas(metadata, plan.framing.aspect_ratio)
+
+    segments_props, total_duration = _build_segments_props(plan)
+    duration_in_frames = max(1, round(total_duration * fps))
+
+    remapped_words = remap_words_to_edited_timeline(request.words, plan.segments)
+    if plan.subtitle_replacements:
+        remapped_words = apply_subtitle_replacements(remapped_words, plan.subtitle_replacements)
+
+    words_props = [
+        {
+            "text": w.word,
+            "startMs": max(0, round(w.start * 1000)),
+            "endMs": max(1, round(w.end * 1000)),
+        }
+        for w in remapped_words
+    ]
+
+    snapped_plan = snap_impact_cues_to_words(plan, remapped_words, already_remapped=True)
+    text_overlays_props = [
+        {
+            "text": ov.text,
+            "kind": ov.kind,
+            "fontName": ov.font_name,
+            "outline": ov.outline,
+            "startSec": round(ov.start, 3),
+            "endSec": round(min(total_duration, max(ov.start + 0.2, ov.end)), 3),
+            "position": ov.position,
+            "accentColor": ov.accent_color,
+        }
+        for ov in snapped_plan.text_overlays
+    ]
+
+    gif_overrides = gif_mp4_overrides or {}
+    visual_cues_props = _build_visual_cues_props(
+        snapped_plan,
+        total_duration=total_duration,
+        server=server,
+        assets_manager=assets_manager,
+        gif_overrides=gif_overrides,
+    )
+    media_grids_props = _build_media_grids_props(
+        snapped_plan,
+        total_duration=total_duration,
+        server=server,
+        assets_manager=assets_manager,
+        gif_overrides=gif_overrides,
+    )
+
     motion_cues_props = [
         {
             "kind": mc.kind,
@@ -293,7 +353,6 @@ def build_remotion_props(
         for mc in snapped_plan.motion_cues
     ]
 
-    # 4c. Camera cues (Snap Zoom & Slow Push-in na timeline pós-corte)
     camera_cues_props = [
         {
             "kind": cc.kind,
@@ -307,7 +366,6 @@ def build_remotion_props(
         for cc in snapped_plan.camera_cues
     ]
 
-    # 4d. Retro windows (caixas de diálogo Windows 95/98, macOS clássico e CLI com digitação)
     retro_windows_props = [
         {
             "style": rw.style,
@@ -323,31 +381,14 @@ def build_remotion_props(
         for rw in snapped_plan.retro_windows
     ]
 
-    # 5. Áudio: BGM + SFX (convertendo volume_db em ganho linear; prefere overrides WAV para compatibilidade Chromium)
-    audio_overrides = audio_wav_overrides or {}
-    bgm_prop: dict[str, Any] | None = None
-    sfx_props: list[dict[str, Any]] = []
-    for audio_cue in snapped_plan.audio_cues:
-        audio_path = audio_overrides.get(audio_cue.asset_id) or assets_manager.resolve_asset_path(audio_cue.asset_id)
-        if audio_path is None or not audio_path.is_file():
-            continue
-        linear_vol = round(min(2.0, max(0.01, 10 ** (audio_cue.volume_db / 20.0))), 4)
-        if audio_cue.kind == "bgm" and bgm_prop is None:
-            bgm_prop = {
-                "url": server.register(audio_path),
-                "volume": linear_vol,
-            }
-        else:
-            sfx_props.append(
-                {
-                    "url": server.register(audio_path),
-                    "startSec": round(audio_cue.start, 3),
-                    "volume": linear_vol,
-                }
-            )
+    bgm_prop, sfx_props = _build_audio_props(
+        snapped_plan,
+        server=server,
+        assets_manager=assets_manager,
+        audio_overrides=audio_wav_overrides or {},
+    )
 
-    # 6. Intro card + watermark + áudio real de digitação (quick-imac-keyboard.wav)
-    keyboard_wav_path = _find_keyboard_typing_wav(settings.assets_dir)
+    keyboard_wav_path = _find_keyboard_typing_wav(assets_manager, settings.assets_dir)
     keyboard_typing_url = server.register(keyboard_wav_path) if keyboard_wav_path is not None else None
 
     intro_duration = min(plan.intro_card.duration, total_duration)

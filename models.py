@@ -30,6 +30,21 @@ FRAMED_CARD_BACKDROP_HEX: dict[str, str] = {
     "charcoal": "#141418",
 }
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_UNSAFE_CSS_FONT_RE = re.compile(r"['\"\\;{}<>]")
+
+
+def _sanitize_font_name(value: str | None, *, fallback: str | None = None) -> str | None:
+    if value is None:
+        return fallback
+    cleaned = _UNSAFE_CSS_FONT_RE.sub("", value).strip()
+    return cleaned or fallback
+
+
+def _sanitize_hex_color(value: str | None) -> str | None:
+    if not value:
+        return None
+    candidate = value.strip()
+    return candidate.upper() if _HEX_COLOR_RE.match(candidate) else None
 
 
 class WordTimestamp(BaseModel):
@@ -726,23 +741,17 @@ class EditPlan(BaseModel):
             raise ValueError("EditPlan precisa conter ao menos um segmento válido.")
         return value
 
-    def sanitized(self, video_duration: float, valid_asset_ids: set[str] | None = None) -> EditPlan:
-        """Normaliza e sanitiza intervalos para evitar erros de FFmpeg."""
+    def _sanitize_segments(self, video_duration: float) -> list[CutSegment]:
         cleaned: list[CutSegment] = []
-        ordered = sorted(self.segments, key=lambda s: (s.start, s.end))
-        for seg in ordered:
+        for seg in sorted(self.segments, key=lambda s: (s.start, s.end)):
             start = max(0.0, min(seg.start, video_duration))
             end = max(0.0, min(seg.end, video_duration))
             if end - start < 0.15:
                 continue
             if cleaned and start < cleaned[-1].end:
                 if end > cleaned[-1].end:
-                    cleaned[-1] = CutSegment(
-                        start=cleaned[-1].start,
-                        end=end,
-                        reason=cleaned[-1].reason or seg.reason,
-                        zoom=cleaned[-1].zoom,
-                        camera_motion=cleaned[-1].camera_motion,
+                    cleaned[-1] = cleaned[-1].model_copy(
+                        update={"end": end, "reason": cleaned[-1].reason or seg.reason}
                     )
                 continue
             cleaned.append(
@@ -754,12 +763,11 @@ class EditPlan(BaseModel):
                     camera_motion=seg.camera_motion,
                 )
             )
+        return cleaned or [CutSegment(start=0.0, end=round(video_duration, 3), reason="Vídeo completo")]
 
-        if not cleaned:
-            cleaned = [CutSegment(start=0.0, end=round(video_duration, 3), reason="Vídeo completo")]
-
-        edited_duration = sum(s.end - s.start for s in cleaned)
-
+    def _sanitize_media_cues(
+        self, edited_duration: float, valid_asset_ids: set[str] | None
+    ) -> tuple[list[AudioAssetCue], list[VisualAssetCue], list[MediaGridCue]]:
         audio_cues: list[AudioAssetCue] = []
         for cue in self.audio_cues:
             if valid_asset_ids is not None and cue.asset_id not in valid_asset_ids:
@@ -775,31 +783,24 @@ class EditPlan(BaseModel):
         for cue in self.visual_cues:
             if valid_asset_ids is not None and cue.asset_id not in valid_asset_ids:
                 continue
-            start = max(0.0, min(cue.start, edited_duration))
-            end = max(0.0, min(cue.end, edited_duration))
+            start, end = max(0.0, min(cue.start, edited_duration)), max(0.0, min(cue.end, edited_duration))
             if end - start < 0.15:
                 continue
             visual_cues.append(cue.model_copy(update={"start": round(start, 3), "end": round(end, 3)}))
 
         media_grids: list[MediaGridCue] = []
         for grid in self.media_grids:
-            kept_ids = [
-                aid for aid in grid.asset_ids
-                if valid_asset_ids is None or aid in valid_asset_ids
-            ]
-            if not kept_ids:
+            kept_ids = [aid for aid in grid.asset_ids if valid_asset_ids is None or aid in valid_asset_ids]
+            start, end = max(0.0, min(grid.start, edited_duration)), max(0.0, min(grid.end, edited_duration))
+            if not kept_ids or end - start < 0.2:
                 continue
-            start = max(0.0, min(grid.start, edited_duration))
-            end = max(0.0, min(grid.end, edited_duration))
-            if end - start < 0.2:
-                continue
-            max_cells = min(9, max(1, grid.columns) * max(1, grid.rows))
+            cols, rows = min(max(grid.columns, 1), 3), min(max(grid.rows, 1), 3)
             media_grids.append(
                 grid.model_copy(
                     update={
-                        "asset_ids": kept_ids[:max_cells],
-                        "columns": min(max(grid.columns, 1), 3),
-                        "rows": min(max(grid.rows, 1), 3),
+                        "asset_ids": kept_ids[: min(9, cols * rows)],
+                        "columns": cols,
+                        "rows": rows,
                         "start": round(start, 3),
                         "end": round(end, 3),
                         "scale_ratio": round(min(max(grid.scale_ratio, 0.35), 0.96), 3),
@@ -807,41 +808,44 @@ class EditPlan(BaseModel):
                     }
                 )
             )
+        return audio_cues, visual_cues, media_grids
 
+    def _sanitize_overlay_cues(
+        self, edited_duration: float
+    ) -> tuple[list[TextOverlayCue], list[MotionGraphicCue], list[CameraEffectCue], list[RetroWindowCue]]:
         text_overlays: list[TextOverlayCue] = []
-        for overlay in self.text_overlays:
-            start = max(0.0, min(overlay.start, edited_duration))
-            end = max(0.0, min(overlay.end, edited_duration))
-            if end - start < 0.2 or not overlay.text.strip():
+        for ov in self.text_overlays:
+            start, end = max(0.0, min(ov.start, edited_duration)), max(0.0, min(ov.end, edited_duration))
+            if end - start < 0.2 or not ov.text.strip():
                 continue
             text_overlays.append(
-                overlay.model_copy(update={"start": round(start, 3), "end": round(end, 3), "text": overlay.text.strip()})
+                ov.model_copy(
+                    update={
+                        "start": round(start, 3),
+                        "end": round(end, 3),
+                        "text": ov.text.strip(),
+                        "font_name": _sanitize_font_name(ov.font_name),
+                    }
+                )
             )
 
         motion_cues: list[MotionGraphicCue] = []
         for mc in self.motion_cues:
-            start = max(0.0, min(mc.start, edited_duration))
-            end = max(0.0, min(mc.end, edited_duration))
+            start, end = max(0.0, min(mc.start, edited_duration)), max(0.0, min(mc.end, edited_duration))
             if end - start < 0.2:
                 continue
             motion_cues.append(
                 mc.model_copy(
-                    update={
-                        "start": round(start, 3),
-                        "end": round(end, 3),
-                        "text": mc.text.strip() if mc.text else None,
-                    }
+                    update={"start": round(start, 3), "end": round(end, 3), "text": mc.text.strip() if mc.text else None}
                 )
             )
 
         camera_cues: list[CameraEffectCue] = []
         for cc in self.camera_cues:
-            start = max(0.0, min(cc.start, edited_duration))
-            end = max(0.0, min(cc.end, edited_duration))
+            start, end = max(0.0, min(cc.start, edited_duration)), max(0.0, min(cc.end, edited_duration))
             if end - start < 0.2:
                 continue
-            default_scale = 1.15 if cc.kind == "snap_zoom" else 1.05
-            target_scale = cc.target_scale if cc.target_scale is not None else default_scale
+            target_scale = cc.target_scale if cc.target_scale is not None else (1.15 if cc.kind == "snap_zoom" else 1.05)
             camera_cues.append(
                 cc.model_copy(
                     update={
@@ -854,8 +858,7 @@ class EditPlan(BaseModel):
 
         retro_windows: list[RetroWindowCue] = []
         for rw in self.retro_windows:
-            start = max(0.0, min(rw.start, edited_duration))
-            end = max(0.0, min(rw.end, edited_duration))
+            start, end = max(0.0, min(rw.start, edited_duration)), max(0.0, min(rw.end, edited_duration))
             if end - start < 0.3 or not rw.text.strip():
                 continue
             retro_windows.append(
@@ -868,76 +871,72 @@ class EditPlan(BaseModel):
                     }
                 )
             )
+        return text_overlays, motion_cues, camera_cues, retro_windows
 
-        subtitles = self.subtitles
-        if subtitles.style == "none":
-            subtitles = subtitles.model_copy(update={"enabled": False})
-
-        subtitle_overrides: list[SubtitleStyleOverride] = []
+    def _sanitize_subtitles(self, edited_duration: float) -> tuple[SubtitleConfig, list[SubtitleStyleOverride]]:
+        subtitles = self.subtitles.model_copy(
+            update={
+                "enabled": False if self.subtitles.style == "none" else self.subtitles.enabled,
+                "font_name": _sanitize_font_name(self.subtitles.font_name, fallback="Montserrat") or "Montserrat",
+            }
+        )
+        overrides: list[SubtitleStyleOverride] = []
         for ov in sorted(self.subtitle_overrides, key=lambda o: (o.start, o.end)):
-            start = max(0.0, min(ov.start, edited_duration))
-            end = max(0.0, min(ov.end, edited_duration))
+            start, end = max(0.0, min(ov.start, edited_duration)), max(0.0, min(ov.end, edited_duration))
             if end - start < 0.2:
                 continue
-            subtitle_overrides.append(
+            overrides.append(
                 ov.model_copy(
-                    update={
-                        "start": round(start, 3),
-                        "end": round(end, 3),
-                        "font_name": ov.font_name.strip() if ov.font_name else None,
-                    }
+                    update={"start": round(start, 3), "end": round(end, 3), "font_name": _sanitize_font_name(ov.font_name)}
                 )
             )
+        return subtitles, overrides
 
-        clean_hex: str | None = None
-        if self.framed_card.background_hex:
-            candidate_hex = self.framed_card.background_hex.strip()
-            if _HEX_COLOR_RE.match(candidate_hex):
-                clean_hex = candidate_hex.upper()
+    def _sanitize_framed_cards(self, edited_duration: float) -> tuple[FramedCardLayoutConfig, list[FramedCardOverride]]:
         framed_card = self.framed_card.model_copy(
             update={
-                "background_hex": clean_hex,
+                "background_hex": _sanitize_hex_color(self.framed_card.background_hex),
                 "card_width_ratio": round(min(max(self.framed_card.card_width_ratio, 0.65), 1.0), 3),
                 "card_radius": min(max(self.framed_card.card_radius, 0), 48),
                 "top_headline": self.framed_card.top_headline.strip(),
                 "bottom_tagline": self.framed_card.bottom_tagline.strip(),
-                "font_name": self.framed_card.font_name.strip() or "Inter",
+                "font_name": _sanitize_font_name(self.framed_card.font_name, fallback="Inter") or "Inter",
             }
         )
-
-        framed_card_overrides: list[FramedCardOverride] = []
+        overrides: list[FramedCardOverride] = []
         for fco in sorted(self.framed_card_overrides, key=lambda o: (o.start, o.end)):
-            start = max(0.0, min(fco.start, edited_duration))
-            end = max(0.0, min(fco.end, edited_duration))
+            start, end = max(0.0, min(fco.start, edited_duration)), max(0.0, min(fco.end, edited_duration))
             if end - start < 0.2:
                 continue
-            ov_hex: str | None = None
-            if fco.background_hex:
-                cand = fco.background_hex.strip()
-                if _HEX_COLOR_RE.match(cand):
-                    ov_hex = cand.upper()
-            framed_card_overrides.append(
+            overrides.append(
                 fco.model_copy(
                     update={
                         "start": round(start, 3),
                         "end": round(end, 3),
-                        "background_hex": ov_hex,
+                        "background_hex": _sanitize_hex_color(fco.background_hex),
                         "card_width_ratio": (
                             round(min(max(fco.card_width_ratio, 0.65), 1.0), 3)
                             if fco.card_width_ratio is not None
                             else None
                         ),
-                        "card_radius": (
-                            min(max(fco.card_radius, 0), 48)
-                            if fco.card_radius is not None
-                            else None
-                        ),
+                        "card_radius": min(max(fco.card_radius, 0), 48) if fco.card_radius is not None else None,
                         "top_headline": fco.top_headline.strip() if fco.top_headline is not None else None,
                         "bottom_tagline": fco.bottom_tagline.strip() if fco.bottom_tagline is not None else None,
-                        "font_name": fco.font_name.strip() if fco.font_name else None,
+                        "font_name": _sanitize_font_name(fco.font_name),
                     }
                 )
             )
+        return framed_card, overrides
+
+    def sanitized(self, video_duration: float, valid_asset_ids: set[str] | None = None) -> EditPlan:
+        """Normaliza e sanitiza intervalos para evitar erros de FFmpeg/Remotion."""
+        cleaned = self._sanitize_segments(video_duration)
+        edited_duration = sum(s.end - s.start for s in cleaned)
+
+        audio_cues, visual_cues, media_grids = self._sanitize_media_cues(edited_duration, valid_asset_ids)
+        text_overlays, motion_cues, camera_cues, retro_windows = self._sanitize_overlay_cues(edited_duration)
+        subtitles, subtitle_overrides = self._sanitize_subtitles(edited_duration)
+        framed_card, framed_card_overrides = self._sanitize_framed_cards(edited_duration)
 
         return self.model_copy(
             update={

@@ -31,6 +31,15 @@ const FALLBACK_FRAMED_CARD: FramedCardLayoutProp = {
   fontName: "Inter",
 };
 
+const PORTRAIT_CARD_HEIGHT_VERTICAL = 0.51;
+const PORTRAIT_CARD_HEIGHT_HORIZONTAL = 0.68;
+const BOTTOM_3X4_MAX_HEIGHT_RATIO = 0.78;
+const DEFAULT_WIDTH_RATIO: Record<NonNullable<FramedCardLayoutProp["cardAspect"]>, number> = {
+  portrait_card: 0.78,
+  widescreen_16x9: 1.0,
+  bottom_3x4: 0.9,
+};
+
 export function resolveActiveFramedCard(
   base: FramedCardLayoutProp | undefined,
   overrides: FramedCardOverrideProp[] | undefined,
@@ -49,21 +58,22 @@ export function resolveActiveFramedCard(
   if (!matched) {
     return effectiveBase;
   }
+
   const nextAspect = matched.cardAspect ?? effectiveBase.cardAspect ?? "portrait_card";
-  const defaultRatio =
-    nextAspect === "widescreen_16x9"
-      ? 1.0
-      : nextAspect === "bottom_3x4"
-        ? 0.9
-        : 0.78;
+  const aspectChanged = Boolean(matched.cardAspect && matched.cardAspect !== effectiveBase.cardAspect);
+  const cardWidthRatio =
+    matched.cardWidthRatio ?? (aspectChanged ? DEFAULT_WIDTH_RATIO[nextAspect] : effectiveBase.cardWidthRatio);
+  const cardRadius =
+    matched.cardRadius ?? (aspectChanged && nextAspect === "widescreen_16x9" ? 0 : effectiveBase.cardRadius);
+
   return {
     enabled: matched.enabled,
     backgroundColor: matched.backgroundColor || effectiveBase.backgroundColor || "#FF007F",
     cardAspect: nextAspect,
-    cardWidthRatio: matched.cardWidthRatio ?? (matched.cardAspect && matched.cardAspect !== effectiveBase.cardAspect ? defaultRatio : effectiveBase.cardWidthRatio),
-    cardRadius: matched.cardRadius ?? (nextAspect === "widescreen_16x9" && matched.cardAspect !== effectiveBase.cardAspect ? 0 : effectiveBase.cardRadius),
-    topHeadline: matched.topHeadline !== undefined && matched.topHeadline !== null ? matched.topHeadline : effectiveBase.topHeadline,
-    bottomTagline: matched.bottomTagline !== undefined && matched.bottomTagline !== null ? matched.bottomTagline : effectiveBase.bottomTagline,
+    cardWidthRatio,
+    cardRadius,
+    topHeadline: matched.topHeadline ?? effectiveBase.topHeadline,
+    bottomTagline: matched.bottomTagline ?? effectiveBase.bottomTagline,
     textColor: matched.textColor || effectiveBase.textColor,
     fontName: matched.fontName || effectiveBase.fontName,
   };
@@ -75,30 +85,27 @@ export function computeFramedCardBounds(
   height: number
 ): FramedCardBounds {
   const isVertical = height > width;
-  const isWidescreen = config.cardAspect === "widescreen_16x9";
-  const isBottom3x4 = config.cardAspect === "bottom_3x4";
-  const defaultRatio = isWidescreen ? 0.96 : isBottom3x4 ? 0.9 : 0.78;
+  const aspect = config.cardAspect ?? "portrait_card";
   const widthRatio = Math.min(
     1.0,
-    Math.max(0.65, config.cardWidthRatio || defaultRatio)
+    Math.max(0.65, config.cardWidthRatio || DEFAULT_WIDTH_RATIO[aspect])
   );
   const cardWidth = Math.round(width * widthRatio);
-  if (isBottom3x4) {
+
+  if (aspect === "bottom_3x4") {
     const cardHeight = Math.min(
-      Math.round(height * 0.78),
+      Math.round(height * BOTTOM_3X4_MAX_HEIGHT_RATIO),
       Math.round(cardWidth * (4 / 3))
     );
-    const cardTop = Math.max(0, height - cardHeight);
-    return { cardWidth, cardHeight, cardTop, cardBottom: height };
+    return { cardWidth, cardHeight, cardTop: Math.max(0, height - cardHeight), cardBottom: height };
   }
-  const cardHeight = isWidescreen
-    ? Math.round(cardWidth * (9 / 16))
-    : isVertical
-      ? Math.round(height * 0.51)
-      : Math.round(height * 0.68);
+
+  const cardHeight =
+    aspect === "widescreen_16x9"
+      ? Math.round(cardWidth * (9 / 16))
+      : Math.round(height * (isVertical ? PORTRAIT_CARD_HEIGHT_VERTICAL : PORTRAIT_CARD_HEIGHT_HORIZONTAL));
   const cardTop = Math.round((height - cardHeight) / 2);
-  const cardBottom = cardTop + cardHeight;
-  return { cardWidth, cardHeight, cardTop, cardBottom };
+  return { cardWidth, cardHeight, cardTop, cardBottom: cardTop + cardHeight };
 }
 
 interface FramedVideoCardProps {

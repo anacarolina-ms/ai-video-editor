@@ -299,3 +299,14 @@ def test_prune_orphaned_sfx_removes_unpaired_sfx_on_adjustment_and_explicit_requ
         user_instruction="remova o efeito sonoro ocorrendo sozinho sem efeito visual no video",
     )
     assert [c.asset_id for c in cleaned_explicit.audio_cues] == ["bgm_1", "sfx_keep"]
+
+
+def test_sanitized_strips_unsafe_css_chars_from_font_names() -> None:
+    plan = EditPlan(
+        summary_pt="Teste sanitização de fonte",
+        segments=[CutSegment(start=0.0, end=5.0)],
+        subtitles=SubtitleConfig(font_name="Inter'; color:red;"),
+        framed_card=FramedCardLayoutConfig(enabled=True, font_name='Montserrat"\\{}'),
+    ).sanitized(video_duration=5.0)
+    assert plan.subtitles.font_name == "Inter color:red"
+    assert plan.framed_card.font_name == "Montserrat"

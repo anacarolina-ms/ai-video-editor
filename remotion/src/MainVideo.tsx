@@ -80,6 +80,11 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
   const introFrames = props.introCard.enabled
     ? Math.max(1, Math.round(props.introCard.durationSec * fps))
     : 0;
+  const introTypingStart = Math.round(fps * 0.25);
+  const introTypingDur = Math.max(
+    1,
+    Math.round(introFrames * 0.62) - introTypingStart
+  );
   const watermarkStartFrame = props.introCard.enabled
     ? Math.min(durationInFrames - 1, introFrames + Math.round(fps * 0.15))
     : Math.round(fps * 0.3);
@@ -206,29 +211,22 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
       })}
       {props.introCard.enabled &&
         props.introCard.typingAudioUrl &&
-        (props.introCard.isRealKeyboardAudio ? (() => {
-          const introTypingStart = Math.round(fps * 0.25);
-          const introTypingDur = Math.max(
-            1,
-            Math.round(introFrames * 0.62) - introTypingStart
-          );
-          return (
-            <Sequence from={introTypingStart} durationInFrames={introTypingDur}>
-              <Audio
-                src={props.introCard.typingAudioUrl}
-                endAt={introTypingDur}
-                volume={(f) =>
-                  interpolate(
-                    f,
-                    [Math.max(0, introTypingDur - 5), introTypingDur],
-                    [0.45, 0],
-                    { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
-                  )
-                }
-              />
-            </Sequence>
-          );
-        })() : (
+        (props.introCard.isRealKeyboardAudio ? (
+          <Sequence from={introTypingStart} durationInFrames={introTypingDur}>
+            <Audio
+              src={props.introCard.typingAudioUrl}
+              endAt={introTypingDur}
+              volume={(f) =>
+                interpolate(
+                  f,
+                  [Math.max(0, introTypingDur - 5), introTypingDur],
+                  [0.45, 0],
+                  { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+                )
+              }
+            />
+          </Sequence>
+        ) : (
           <Sequence from={0} durationInFrames={introFrames}>
             <Audio src={props.introCard.typingAudioUrl} volume={0.65} />
           </Sequence>

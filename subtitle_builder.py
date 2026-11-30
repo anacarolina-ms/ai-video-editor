@@ -324,14 +324,32 @@ def snap_impact_cues_to_words(
             return False
         return _find_anchor_span(anchor, original_words, orig_norm_words, 0.0) is not None
 
-    # 1. Text overlays (impact_word usa anchor_text ou o próprio text; outros tipos usam anchor_text)
+    def _snap_anchored_cues(cues: list, *, min_dur: float, min_span: float = 0.2) -> list:
+        updated = []
+        for cue in cues:
+            anchor = cue.anchor_text
+            if not anchor:
+                updated.append(cue)
+                continue
+            span = _find_in_kept(anchor, cue.start)
+            if span is not None:
+                dur = max(min_dur, cue.end - cue.start)
+                snapped_start = round(span[0], 3)
+                snapped_end = round(min(edited_dur, max(snapped_start + min_span, snapped_start + dur)), 3)
+                sfx_shifts.append((cue.start, snapped_start))
+                updated.append(cue.model_copy(update={"start": snapped_start, "end": snapped_end}))
+            elif _was_cut_out(anchor):
+                dropped_sfx_times.append(cue.start)
+            else:
+                updated.append(cue)
+        return updated
+
     new_overlays: list[TextOverlayCue] = []
     for ov in plan.text_overlays:
         anchor = ov.anchor_text or (ov.text if ov.kind == "impact_word" else None)
         if not anchor:
             new_overlays.append(ov)
             continue
-
         span = _find_in_kept(anchor, ov.start)
         if span is not None:
             span_start, span_end = span
@@ -346,79 +364,11 @@ def snap_impact_cues_to_words(
         else:
             new_overlays.append(ov)
 
-    # 2. Visual cues (PiP / Memes / B-roll com anchor_text)
-    new_visual_cues = []
-    for vc in plan.visual_cues:
-        if not vc.anchor_text:
-            new_visual_cues.append(vc)
-            continue
-        span = _find_in_kept(vc.anchor_text, vc.start)
-        if span is not None:
-            dur = max(0.4, vc.end - vc.start)
-            snapped_start = round(span[0], 3)
-            snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
-            sfx_shifts.append((vc.start, snapped_start))
-            new_visual_cues.append(vc.model_copy(update={"start": snapped_start, "end": snapped_end}))
-        elif _was_cut_out(vc.anchor_text):
-            dropped_sfx_times.append(vc.start)
-        else:
-            new_visual_cues.append(vc)
+    new_visual_cues = _snap_anchored_cues(plan.visual_cues, min_dur=0.4)
+    new_camera_cues = _snap_anchored_cues(plan.camera_cues, min_dur=0.3)
+    new_retro_windows = _snap_anchored_cues(plan.retro_windows, min_dur=0.6, min_span=0.3)
+    new_media_grids = _snap_anchored_cues(plan.media_grids, min_dur=0.5)
 
-    # 3. Camera cues (Snap Zoom / Slow Push-in com anchor_text)
-    new_camera_cues = []
-    for cc in plan.camera_cues:
-        if not cc.anchor_text:
-            new_camera_cues.append(cc)
-            continue
-        span = _find_in_kept(cc.anchor_text, cc.start)
-        if span is not None:
-            dur = max(0.3, cc.end - cc.start)
-            snapped_start = round(span[0], 3)
-            snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
-            sfx_shifts.append((cc.start, snapped_start))
-            new_camera_cues.append(cc.model_copy(update={"start": snapped_start, "end": snapped_end}))
-        elif _was_cut_out(cc.anchor_text):
-            dropped_sfx_times.append(cc.start)
-        else:
-            new_camera_cues.append(cc)
-
-    # 4. Retro windows (Win95 / macOS / CLI com anchor_text)
-    new_retro_windows = []
-    for rw in plan.retro_windows:
-        if not rw.anchor_text:
-            new_retro_windows.append(rw)
-            continue
-        span = _find_in_kept(rw.anchor_text, rw.start)
-        if span is not None:
-            dur = max(0.6, rw.end - rw.start)
-            snapped_start = round(span[0], 3)
-            snapped_end = round(min(edited_dur, max(snapped_start + 0.3, snapped_start + dur)), 3)
-            sfx_shifts.append((rw.start, snapped_start))
-            new_retro_windows.append(rw.model_copy(update={"start": snapped_start, "end": snapped_end}))
-        elif _was_cut_out(rw.anchor_text):
-            dropped_sfx_times.append(rw.start)
-        else:
-            new_retro_windows.append(rw)
-
-    # 4b. Media grids (grades centralizadas 3x1, 1x3, 2x2, 3x3 com anchor_text)
-    new_media_grids = []
-    for mg in plan.media_grids:
-        if not mg.anchor_text:
-            new_media_grids.append(mg)
-            continue
-        span = _find_in_kept(mg.anchor_text, mg.start)
-        if span is not None:
-            dur = max(0.5, mg.end - mg.start)
-            snapped_start = round(span[0], 3)
-            snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
-            sfx_shifts.append((mg.start, snapped_start))
-            new_media_grids.append(mg.model_copy(update={"start": snapped_start, "end": snapped_end}))
-        elif _was_cut_out(mg.anchor_text):
-            dropped_sfx_times.append(mg.start)
-        else:
-            new_media_grids.append(mg)
-
-    # 5. Alinha (ou remove) SFX pareados aos cues sincronizados / descartados
     new_audio_cues = list(plan.audio_cues)
     if sfx_shifts or dropped_sfx_times:
         updated_audio = []
