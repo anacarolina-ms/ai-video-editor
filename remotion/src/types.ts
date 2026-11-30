@@ -15,6 +15,8 @@ export const BRAND_PALETTE: Record<AccentColorName, string> = {
   yellow: "#FFE15D",
 };
 
+export type CameraMotionType = "none" | "snap_zoom" | "slow_push_in";
+
 export interface TimelineSegmentProp {
   /** Start time in the ORIGINAL source video (seconds). */
   sourceStart: number;
@@ -26,6 +28,12 @@ export interface TimelineSegmentProp {
   duration: number;
   /** Per-segment zoom factor (e.g. 1.0 to 1.15). */
   zoom: number;
+  /** Dynamic camera motion applied to this segment. */
+  cameraMotion?: CameraMotionType;
+  /** Starting scale for animated segment zoom. */
+  zoomFrom?: number;
+  /** Ending/target scale for animated segment zoom. */
+  zoomTo?: number;
 }
 
 export interface WordProp {
@@ -36,15 +44,38 @@ export interface WordProp {
   endMs: number;
 }
 
+export type SubtitleStyleName =
+  | "reels_yellow"
+  | "reels_white"
+  | "minimal_bottom"
+  | "word_by_word_thin"
+  | "none";
+
+export type SubtitleTextCase = "default" | "uppercase" | "lowercase" | "sentence";
+
 export interface SubtitleConfigProp {
   enabled: boolean;
-  style: "reels_yellow" | "reels_white" | "minimal_bottom" | "none";
+  style: SubtitleStyleName;
   fontName: string;
   accentColor: AccentColorName;
+  textCase?: SubtitleTextCase;
   outline: boolean;
   highlightActiveWord: boolean;
   maxWordsPerLine: number;
   fontScale: number;
+}
+
+export interface SubtitleOverrideProp {
+  startSec: number;
+  endSec: number;
+  style: SubtitleStyleName;
+  fontName?: string | null;
+  accentColor?: AccentColorName | null;
+  textCase?: SubtitleTextCase | null;
+  outline?: boolean | null;
+  highlightActiveWord?: boolean | null;
+  maxWordsPerLine?: number | null;
+  fontScale?: number | null;
 }
 
 export interface IntroCardProp {
@@ -53,6 +84,7 @@ export interface IntroCardProp {
   text: string;
   durationSec: number;
   typingAudioUrl?: string;
+  isRealKeyboardAudio?: boolean;
   brandHandle: string;
 }
 
@@ -63,7 +95,8 @@ export interface TextOverlayProp {
     | "irony_callout"
     | "timeskip_text"
     | "retro_pixel"
-    | "impact_word";
+    | "impact_word"
+    | "hook_headline";
   fontName?: string | null;
   outline: boolean;
   startSec: number;
@@ -72,12 +105,99 @@ export interface TextOverlayProp {
   accentColor: AccentColorName;
 }
 
+export type VisualCueMode =
+  | "fullscreen"
+  | "pip_top_right"
+  | "pip_top_left"
+  | "pip_bottom_right"
+  | "pip_bottom_left"
+  | "side_left_upper"
+  | "side_right_upper"
+  | "side_left_lower"
+  | "side_right_lower"
+  | "above_video"
+  | "below_video"
+  | "top_overlay"
+  | "bottom_overlay"
+  | "center_overlay";
+
 export interface VisualCueProp {
   url: string;
   kind: "video" | "image";
   startSec: number;
   endSec: number;
-  mode: "fullscreen" | "pip_top_right" | "pip_top_left" | "center_overlay";
+  mode: VisualCueMode;
+  scale: number;
+  opacity?: number;
+  borderStyle?: "none" | "white_rounded" | "glass" | "collage_sticker";
+  animatePop?: boolean;
+}
+
+export interface MediaGridItemProp {
+  url: string;
+  kind: "video" | "image";
+}
+
+export interface MediaGridProp {
+  items: MediaGridItemProp[];
+  columns: number;
+  rows: number;
+  startSec: number;
+  endSec: number;
+  position: "center" | "top" | "bottom" | "above_video" | "below_video";
+  scaleRatio: number;
+  gap: number;
+  borderStyle: "white_rounded" | "dark_rounded" | "none";
+  staggerPop: boolean;
+}
+
+export type FramedCardAspect = "portrait_card" | "widescreen_16x9" | "bottom_3x4";
+
+export interface FramedCardLayoutProp {
+  enabled: boolean;
+  backgroundColor: string;
+  cardAspect?: FramedCardAspect;
+  cardWidthRatio: number;
+  cardRadius: number;
+  topHeadline: string;
+  bottomTagline: string;
+  textColor: "white" | "black";
+  fontName: string;
+}
+
+export interface FramedCardOverrideProp {
+  startSec: number;
+  endSec: number;
+  enabled: boolean;
+  backgroundColor?: string | null;
+  cardAspect?: FramedCardAspect | null;
+  cardWidthRatio?: number | null;
+  cardRadius?: number | null;
+  topHeadline?: string | null;
+  bottomTagline?: string | null;
+  textColor?: "white" | "black" | null;
+  fontName?: string | null;
+}
+
+export interface CameraCueProp {
+  kind: "snap_zoom" | "slow_push_in";
+  startSec: number;
+  endSec: number;
+  targetScale: number;
+}
+
+export type RetroWindowStyle = "win95" | "macos_classic" | "retro_cli";
+export type RetroWindowIcon = "info" | "warning" | "error" | "terminal" | "none";
+
+export interface RetroWindowProp {
+  style: RetroWindowStyle;
+  title: string;
+  text: string;
+  startSec: number;
+  endSec: number;
+  position: "top" | "top_left" | "top_right" | "center" | "bottom_left" | "bottom_right";
+  icon: RetroWindowIcon;
+  accentColor: AccentColorName;
   scale: number;
 }
 
@@ -141,6 +261,8 @@ export type MainVideoProps = {
   /** Remapped and proofread word-level timestamps. */
   words: WordProp[];
   subtitles: SubtitleConfigProp;
+  /** Optional timed subtitle style overrides (e.g. style Y from 30s to 60s, then back to base style X). */
+  subtitleOverrides?: SubtitleOverrideProp[];
 
   /** Animated glassmorphism Terminal or 16-bit RPG intro card. */
   introCard: IntroCardProp;
@@ -154,8 +276,24 @@ export type MainVideoProps = {
   /** B-roll, memes, GIFs, overlays. */
   visualCues: VisualCueProp[];
 
+  /** Centered media grids (3x1, 1x3, 2x2, 3x3, etc.) with crisp borders between tiles. */
+  mediaGrids?: MediaGridProp[];
+
   /** Procedural animated React/SVG doodles, pixel stickers, and timeskip cards. */
   motionCues: MotionCueProp[];
+
+  /** Timeline-level dynamic camera effects (Snap Zoom & Slow Push-in). */
+  cameraCues?: CameraCueProp[];
+
+  /** Floating retro OS / CLI dialog windows with frame-by-frame typing. */
+  retroWindows?: RetroWindowProp[];
+  /** Optional real keyboard typing WAV (`quick-imac-keyboard.wav`) trimmed to typing frames. */
+  keyboardTypingAudioUrl?: string;
+
+  /** Optional centered floating video card over a vibrant solid backdrop with top/bottom bold typography. */
+  framedCard?: FramedCardLayoutProp;
+  /** Optional timed overrides for the framed card layout (e.g. portrait_card 0-30s, widescreen_16x9 31-60s). */
+  framedCardOverrides?: FramedCardOverrideProp[];
 
   /** Background music & sound effects. */
   bgm?: {
@@ -209,11 +347,13 @@ export const DEFAULT_MAIN_VIDEO_PROPS: MainVideoProps = {
     style: "minimal_bottom",
     fontName: "Montserrat",
     accentColor: "pink",
+    textCase: "default",
     outline: false,
     highlightActiveWord: true,
     maxWordsPerLine: 6,
     fontScale: 1.0,
   },
+  subtitleOverrides: [],
   introCard: {
     enabled: false,
     style: "terminal_dark",
@@ -224,7 +364,22 @@ export const DEFAULT_MAIN_VIDEO_PROPS: MainVideoProps = {
   watermarkText: "",
   textOverlays: [],
   visualCues: [],
+  mediaGrids: [],
   motionCues: [],
+  cameraCues: [],
+  retroWindows: [],
+  framedCard: {
+    enabled: false,
+    backgroundColor: "#FF007F",
+    cardAspect: "portrait_card",
+    cardWidthRatio: 0.78,
+    cardRadius: 0,
+    topHeadline: "",
+    bottomTagline: "",
+    textColor: "white",
+    fontName: "Inter",
+  },
+  framedCardOverrides: [],
   sfxCues: [],
   fonts: [],
   fontWeights: {},

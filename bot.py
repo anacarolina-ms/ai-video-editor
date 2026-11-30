@@ -44,6 +44,7 @@ from config import (
     load_settings,
     setup_logging,
 )
+from core.audio_cut_refiner import refine_edit_plan_cuts
 from core.state_store import StateStore
 from drive_client import GoogleDriveClient, is_google_drive_url
 from models import EditPlan, ProjectState, Transcript
@@ -645,14 +646,20 @@ class EditorBotApp:
             if is_undo
             else f"✨ Prévia 720p pronta (v{version_number})!"
         )
+        framed_note = (
+            f" | Card={plan.framed_card.background_preset}({plan.framed_card.resolved_background_color()})"
+            if plan.framed_card.enabled
+            else ""
+        )
         caption = (
             f"{header}\n\n"
             f"📋 Resumo: {plan.summary_pt}\n"
             f"• Duração: {project.metadata.duration:.1f}s → {plan.edited_duration:.1f}s ({len(plan.segments)} corte(s))\n"
-            f"• Formato: {plan.framing.aspect_ratio} | Legenda: {plan.subtitles.style} | Motor: {engine_note}\n"
+            f"• Formato: {plan.framing.aspect_ratio}{framed_note} | Legenda: {plan.subtitles.style} | Motor: {engine_note}\n"
             f"• Visual/Áudio: Lo-Fi={plan.color_grade.preset}, Grão35mm={plan.color_grade.film_grain_35mm}, "
             f"Voz={plan.audio_polish.warm_voice_eq}, ZoomAlt={plan.framing.alternate_cut_zoom}\n"
-            f"• Insumos: {len(plan.audio_cues)} áudio(s), {len(plan.visual_cues)} visual(is), {len(plan.text_overlays)} texto(s)\n\n"
+            f"• Insumos: {len(plan.audio_cues)} áudio(s), {len(plan.visual_cues)} visual(is), "
+            f"{len(plan.text_overlays)} texto(s), {len(plan.camera_cues)} câmera(s), {len(plan.retro_windows)} janela(s) retrô\n\n"
             "Responda 'aprovar' (ou clique no botão abaixo) para renderizar em 4K e subir no Google Drive, "
             "envie novos ajustes por texto/áudio ou use /desfazer!"
         )
@@ -708,7 +715,15 @@ class EditorBotApp:
             previous_plan=project.current_plan,
             instruction_history=project.instruction_history,
         )
-        plan = snap_impact_cues_to_words(plan, project.transcript.all_words())
+        all_words = project.transcript.all_words()
+        plan = await asyncio.to_thread(
+            refine_edit_plan_cuts,
+            plan,
+            Path(project.raw_video_path),
+            all_words,
+            project.metadata.duration,
+        )
+        plan = snap_impact_cues_to_words(plan, all_words)
         version_number = self.state_store.save_plan_version(project.project_id, instruction, plan)
         project.current_plan = plan
         project.instruction_history.append(instruction)

@@ -19,9 +19,18 @@ mimetypes.add_type("font/ttf", ".ttf")
 mimetypes.add_type("font/otf", ".otf")
 mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("audio/wav", ".wav")
+mimetypes.add_type("audio/mpeg", ".mp3")
 mimetypes.add_type("audio/mp4", ".m4a")
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("video/quicktime", ".mov")
+
+
+class _HighBacklogThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer com fila TCP alta para rajadas simultâneas do Remotion (fontes + áudio + vídeo)."""
+
+    request_queue_size = 128
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 class EphemeralMediaServer:
@@ -51,11 +60,12 @@ class EphemeralMediaServer:
 
         class _MediaHandler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            timeout = 30
 
             def handle(self) -> None:
                 try:
                     super().handle()
-                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
                     pass
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -153,8 +163,7 @@ class EphemeralMediaServer:
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _MediaHandler)
-        self._server.daemon_threads = True
+        self._server = _HighBacklogThreadingHTTPServer(("127.0.0.1", 0), _MediaHandler)
         self._port = int(self._server.server_address[1])
         self._thread = threading.Thread(
             target=self._server.serve_forever,

@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from assets_manager import AssetsManager
 from config import Settings
+from core.audio_cut_refiner import is_hesitation_word
 from models import EditPlan, Transcript, VideoMetadata
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,15 @@ def _strip_defaults_from_schema(node: Any) -> Any:
         cleaned = {k: _strip_defaults_from_schema(v) for k, v in node.items() if k not in _UNSUPPORTED_SCHEMA_KEYS}
         if cleaned.get("type") == "object" and isinstance(cleaned.get("properties"), dict):
             # Garante que o Gemini preencha explicitamente color_grade, audio_polish, framing, audio_cues, etc.
-            if cleaned.get("title") in {"EditPlan", "FramingConfig", "ColorGradeConfig", "AudioPolishConfig", "SubtitleConfig", "IntroCardConfig"}:
+            if cleaned.get("title") in {
+                "EditPlan",
+                "FramingConfig",
+                "FramedCardLayoutConfig",
+                "ColorGradeConfig",
+                "AudioPolishConfig",
+                "SubtitleConfig",
+                "IntroCardConfig",
+            }:
                 cleaned["required"] = list(cleaned["properties"].keys())
         return cleaned
     if isinstance(node, list):
@@ -98,12 +107,22 @@ Sua tarefa é gerar um plano de edição JSON determinístico (EditPlan) que ser
 REGRAS CRÍTICAS:
 1. `segments` define os intervalos [start, end] do VÍDEO ORIGINAL (em segundos) que serão MANTIDOS na edição.
    - Os intervalos devem estar em ordem crescente, sem sobreposição e dentro de [0, duração_total].
-   - Para "Jump Cut" / remover pausas/silêncios: corte lacunas de silêncio longas (> 0.6s) e remova erros de fala/repetições evidentes na transcrição, deixando ~0.08s a 0.12s de respiro natural nas bordas das falas.
-   - Cada segmento pode ter `zoom` individual (ex: 1.05 a 1.10) para hard cuts dinâmicos, ou ative `framing.alternate_cut_zoom=true` para alternar 100%/107% automaticamente entre cortes.
-   - Se o usuário NÃO pedir cortes, mantenha o vídeo inteiro em um único segmento [0, duração_total].
-2. `subtitles`:
+   - **REGRA DE OURO DOS JUMP CUTS**: quando o usuário pedir "jump cuts", "remover pausas", "tirar silêncios/hesitações", MANTENHA **100% DAS FALAS E IDEIAS DO DISCURSO ORIGINAL**! Corte APENAS lacunas marcadas como `[SILÊNCIO: ...]`, `[PAUSA: ...]` (> 0.45s), `[HESITAÇÃO: ...]` ("ééé", "ããã", "hum") e erros evidentes de fala/repetições, deixando ~0.08s a 0.12s de respiro natural nas bordas das falas (nunca corte no meio de uma palavra). **NUNCA resuma, omita parágrafos ou delete frases válidas** a menos que o usuário peça explicitamente para resumir/encurtar o vídeo!
+   - Cada segmento pode ter `zoom` individual (ex: 1.05 a 1.15) e `camera_motion`:
+     * `"snap_zoom"`: alternância brusca estilo viral entre `scale(1)` e `scale(1.15)` com curva bezier rápida no corte (ideal para punchlines, reações e jump cuts enérgicos).
+     * `"slow_push_in"`: zoom contínuo suave (`scale: 1.0 -> 1.05`) durante falas envolventes, storytelling e tomadas de setup.
+     * `"none"`: câmera estática (ou use `framing.alternate_cut_zoom=true` para alternar 100%/107% automaticamente entre cortes).
+   - Se o usuário NÃO pedir cortes, mantenha o vídeo inteiro em um único segmento [0, duração_total] e use `camera_cues` para aplicar `snap_zoom` ou `slow_push_in` em momentos específicos da timeline!
+2. `subtitles` e `subtitle_overrides`:
    - `minimal_bottom`: 16:9 YouTube — Sentence case, pequena e discreta no terço inferior, branca com sombra suave (~35%) usando `Inter` ou `Montserrat`.
    - `reels_yellow` / `reels_white`: 9:16 Shorts/Reels — bold centralizada no terço inferior, 3 a 5 palavras por frame (`Montserrat`).
+   - `word_by_word_thin`: estilo minimalista que exibe **1 palavra por vez** em **fonte mais fina** (`Inter` / `Montserrat` peso leve), posicionada em **2/3 da altura da tela**.
+   - `subtitles.text_case`: controla maiúsculas/minúsculas da legenda:
+     * `"default"` (padrão do estilo: maiúsculo em `reels_*`, natural em `minimal_bottom` e `word_by_word_thin`),
+     * `"lowercase"` (tudo em minúsculas — USE SEMPRE que o usuário pedir legenda em minúsculas!),
+     * `"uppercase"` (TUDO EM MAIÚSCULAS),
+     * `"sentence"` (mantém a capitalização natural da transcrição).
+   - `subtitle_overrides`: permite trocar o estilo/caixa/fonte de legenda **apenas em intervalos específicos** da timeline pós-corte (ex: manter legenda base X em `subtitles`, colocar legenda Y em `subtitle_overrides` com `start=30.0, end=60.0` — antes de 30s e depois de 60s volta automaticamente para a legenda base X!). Deixe `[]` se o vídeo usar um único estilo do início ao fim.
    - `accent_color` (para legendas e `text_overlays`): priorize a paleta principal do canal:
      * `blue` (#4CC9F0 — LED RGB azul),
      * `pink` (#FF6EC7 — LED RGB rosa),
@@ -119,21 +138,47 @@ REGRAS CRÍTICAS:
    - Se o usuário pedir "sem contorno preto" ou "cor sólida", defina `outline=false`.
    - Use `position` (`top`, `top_left`, `top_right`, `center`, `bottom`) evitando sobrepor legendas no rodapé (prefira `top`, `top_left` ou `top_right`).
    - Para doodles desenhados à mão (`doodle_arrow_curved`, `doodle_circle_highlight`, `doodle_underline`, `doodle_sparkles`), stickers pixel art animados (`sticker_pixel_heart`, `sticker_pixel_coffee`, `sticker_pixel_star`) e telas de timeskip animadas (`timeskip_terminal`, `timeskip_rpg`), use **`motion_cues`** (gráficos vetoriais animados nativos do Remotion — não dependem de PNG).
-   - Para destacar palavras ou frases de impacto faladas no vídeo (ex: termos técnicos, conquistas, palavras-chave), use `kind="impact_word"` em fonte grande (`'VT323'`, `'Press Start 2P'` ou `'Montserrat'`), `outline=false`, cor sólida da paleta (`blue`, `pink`, `orange`, `purple` ou `white`), sincronizado no instante exato em que a palavra é falada, E adicione um SFX curto (`sfx_8bit_menu_blip`, `sfx_8bit_gameboy_confirm`, `sfx_8bit_coin_chime` ou clique de teclado/mouse) em `audio_cues` no MESMO `start` timestamp!
-   - Em rodadas de ajuste, NÃO remova `visual_cues`, `motion_cues` ou `audio_cues` do plano anterior a menos que o usuário peça explicitamente para removê-los.
+   - Para destacar palavras ou frases de impacto faladas no vídeo (ex: termos técnicos, conquistas, palavras-chave), use `kind="impact_word"` em fonte grande (`'VT323'`, `'Press Start 2P'` ou `'Montserrat'`), `outline=false`, cor sólida da paleta (`blue`, `pink`, `orange`, `purple` ou `white`), sincronizado no instante exato em que a palavra é falada, E adicione o SFX de clique de mouse (`mouse-click`, ou fallback `sfx_retro_mouse_click`) em `audio_cues` no MESMO `start` timestamp (use sons 8-bit apenas se o usuário pedir explicitamente).
+   - Em rodadas de ajuste, NÃO remova `visual_cues`, `motion_cues`, `camera_cues`, `retro_windows` ou `audio_cues` do plano anterior a menos que o usuário peça explicitamente para removê-los. **PORÉM, sempre que você remover um `text_overlays`, `visual_cues`, `motion_cues`, `retro_windows` ou `camera_cues`, REMOVA TAMBÉM o SFX pareado em `audio_cues` no mesmo timestamp (±0.5s)!** E se o usuário pedir para remover um efeito sonoro que toca sozinho / sem efeito visual, remova de `audio_cues` todo item `kind="sfx"` cujo `start` não coincida (±0.6s) com nenhum evento visual/texto/doodle/janela retrô/câmera.
    - `intro_card`: para vídeos em formato **YouTube 16:9**, ative `intro_card.enabled=true` com um título/resumo curto de 3 a 7 palavras sem `>` no início (ex: `"engenharia mecatrônica & docência"`), escolhendo `style` (`terminal_dark`, `terminal_light`, `rpg_cream` ou `rpg_night`) e `sound_style` (`keyboard` para terminal ou `rpg_blip` para RPG). Para Shorts 9:16, deixe `intro_card.enabled=false` (a menos que o usuário peça).
 4. `color_grade` e `audio_polish`:
    - Quando o usuário pedir estética *clean lo-fi*, *faded blacks* ou *grão 35mm*, ative `color_grade.preset="clean_lofi"` e/ou `color_grade.film_grain_35mm=true`.
    - Quando pedir tratamento de voz / voz quente / volume linear, ative `audio_polish.warm_voice_eq=true` e `audio_polish.smooth_compressor=true`.
-5. `framing`:
-   - `original`, `16:9` (YouTube) ou `9:16` (Reels/TikTok com `crop_mode`: `center`, `left` ou `right`).
-6. Insumos (`audio_cues` e `visual_cues` — memes, GIFs de reação e B-roll):
+5. `framing` e `framed_card` (Card de Vídeo Centralizado sobre Fundo Vibrante):
+   - `framing`: `original`, `16:9` (YouTube) ou `9:16` (Reels/TikTok com `crop_mode`: `center`, `left` ou `right`).
+   - `framed_card`: ative `framed_card.enabled=true` quando o usuário pedir vídeo sobre **fundo colorido vibrante** (ex: rosa choque/magenta `#FF007F`, roxo elétrico, azul cobalto, etc.) em 9:16:
+     * Escolha `card_aspect` (por padrão use `card_radius=0`, cantos retos; só arredonde `18`–`24` se o usuário pedir cantos arredondados):
+       - `"portrait_card"` (padrão): card flutuante centralizado com respiro nos 4 lados (`card_width_ratio` entre `0.75` e `0.85`).
+       - `"widescreen_16x9"`: exibe o vídeo em **faixa horizontal 16:9 centralizada** dentro do formato 9:16 com **bordas/faixas coloridas vibrantes acima e abaixo** (`card_width_ratio` entre `0.94` e `1.0`). Funciona tanto com vídeo original 16:9 (preserva inteiro sem cortar laterais) quanto com vídeo original 9:16 (recorta em faixa 16:9 com bordas coloridas).
+       - `"bottom_3x4"`: exibe o vídeo em proporção **3:4 encostado na borda inferior da tela**, com **amplo espaço colorido acima** (ideal para título ou imagem/grade em `above_video`) e pequenas margens coloridas nas laterais (`card_width_ratio` padrão `0.90`).
+     * Defina `background_preset` (`hot_pink`, `magenta`, `electric_purple`, `cobalt_blue`, `sun_orange`, `acid_yellow`, `cream`, `charcoal`) e, se o usuário passar uma cor hex específica, preencha `background_hex` (ex: `"#FF007F"`).
+     * Preencha `top_headline` com um gancho curto em bold sans-serif (`Inter` ou `Montserrat`, `text_color="white"` ou `"black"`) se o usuário pedir título em cima. Deixe `bottom_tagline` vazio se quiser apenas legendas dinâmicas na área inferior.
+     * Caso o usuário NÃO peça fundo colorido, deixe `framed_card.enabled=false`.
+   - `framed_card_overrides`: permite alternar o layout de card/faixa **por intervalo de tempo** na timeline pós-corte (ex: `portrait_card` de 0s a 30s, `widescreen_16x9` de 31s a 60s, ou `enabled=false` para voltar à tela cheia em trechos específicos). Deixe `[]` se o vídeo mantiver o mesmo enquadramento do início ao fim.
+6. Insumos (`audio_cues`, `visual_cues`, `camera_cues` e `retro_windows` — efeitos virais reutilizáveis):
    - Use APENAS `asset_id` que existam literalmente no CATÁLOGO DE INSUMOS fornecido. Nunca invente IDs.
-   - Reserve `visual_cues` para **memes (PNG/GIF), GIFs de reação e B-roll** do catálogo, escolhendo pelo nome descritivo que faça sentido humorístico ou narrativo com o que está sendo falado naquele momento.
-   - Os timestamps (`start`, `end`) de `audio_cues`, `visual_cues`, `motion_cues` e `text_overlays` são relativos à TIMELINE PÓS-CORTE.
+   - **SINCRONIZAÇÃO EXATA E COERÊNCIA OBRIGATÓRIA (`anchor_text`)**:
+     * Para **todo** `visual_cues` (PiP/memes/stickers), `text_overlays` (`impact_word` / `hook_headline`), `retro_windows` e `camera_cues` que deva entrar em um momento específico da fala, SEMPRE preencha `anchor_text` com **1 a 4 palavras consecutivas EXATAS** que EXISTAM DENTRO DOS `segments` MANTIDOS (nunca referencie palavras de trechos que foram cortados!). O motor usa esse `anchor_text` para travar a entrada no milissegundo exato da legenda colorida (e sincronizar o SFX pareado)!
+   - **Overlays Flutuantes (Picture-in-Picture, Memes e Stickers de Colagem Lateral)** via `visual_cues`:
+     * Reserve `visual_cues` para **memes (PNG/GIF), stickers, GIFs de reação, prints e B-roll** do catálogo.
+     * **RELEVÂNCIA SEMÂNTICA ESTRITA**: escolha APENAS memes/stickers cujo nome e emoção combinem DIRETAMENTE com o que a pessoa está falando naquele exato segundo (ex: `meme_coding_dev_programacao` ou `meme_programming_cat_digitando_rapido` APENAS quando ela falar de programação/código/Python/C#/software; `meme_expanding_brain_ideia_genial` quando falar de curiosidade/ideia/virada de chave; `meme_kirby_explicando_plano` quando falar de organizar projetos/liderança — NUNCA coloque meme de programação na apresentação do nome nem meme aleatório sem conexão com a frase!).
+     * **Por padrão, imagens/memes/GIFs e grades NÃO têm borda branca nem cantos arredondados** (`border_style="none"`). Use `border_style="white_rounded"`, `"dark_rounded"` ou `"glass"` APENAS quando o usuário pedir borda ou cantos arredondados explicitamente.
+     * Para PiP nos cantos (inclusive **4 memes/imagens simultâneos, 1 em cada canto da tela**): use `pip_top_left`, `pip_top_right`, `pip_bottom_left` e `pip_bottom_right` com `scale_ratio` entre `0.36` e `0.42`, `border_style="none"`, `animate_pop=true`.
+     * Para **Stickers / Imagens em Colagem Lateral**: use `side_left_upper`, `side_right_upper`, `side_left_lower` ou `side_right_lower` com `border_style="none"` (ou `"collage_sticker"`), `scale_ratio` entre `0.30` e `0.40` e `animate_pop=true`.
+     * Para **Imagens nas bordas logo acima ou logo abaixo do vídeo** (especialmente em `framed_card` com `widescreen_16x9`, `bottom_3x4` ou `portrait_card`): use `position="above_video"` (logo acima da borda superior do vídeo com espaçamento) ou `position="below_video"` (logo abaixo da borda inferior do vídeo com espaçamento), com `scale_ratio` entre `0.48` e `0.68` e `border_style="none"`.
+     * **Grades de Mídia (`media_grids`)**: quando o usuário pedir uma **grade de imagens, GIFs ou vídeos** (ex: `3x1`, `1x3`, `2x2`, `3x3`), use `media_grids` preenchendo `columns` (1–3), `rows` (1–3), `asset_ids` (IDs reais do catálogo), `position` (`center`, `top`, `bottom`, `above_video`, `below_video`), `border_style="none"` por padrão (ou `"white_rounded"`/`"dark_rounded"` se o usuário pedir borda), `gap=12`, `stagger_pop=true` e `anchor_text` sincronizado com a fala (junto com SFX `mouse-click` no mesmo `start`).
+     * **SFX padrão ao surgir imagem/meme/GIF na tela**: sempre sincronize no MESMO `start` timestamp o SFX de **clique de mouse** `mouse-click` (`mouse-click.wav`, `volume_db` entre `-8` e `-6`), **NÃO** efeitos 8-bit (`sfx_8bit_*`), a menos que o usuário peça 8-bit explicitamente.
+   - **Snap Zoom & Slow Push-in** via `camera_cues` (e/ou `segments[].camera_motion`):
+     * Use `camera_cues` com `kind="snap_zoom"` (`target_scale=1.15`) em palavras-chave, piadas ou quebras de ritmo para dar dinamismo sem precisar cortar o áudio.
+     * Use `camera_cues` com `kind="slow_push_in"` (`target_scale=1.05`) em trechos de explicação contínua, storytelling ou tomadas de setup.
+   - **Janelas Retrô (OS / CLI)** via `retro_windows`:
+     * Use para comentários irônicos, alertas técnicos, avisos de erro engraçados, dicas rápidas ou contexto estilo OS retrô sem depender de PNG externo!
+     * Escolha `style="win95"` (caixa de diálogo Windows 95/98), `style="macos_classic"` (janela clássica macOS com listras na barra de título) ou `style="retro_cli"` (terminal retrô).
+     * Preencha `title` curto (ex: `"erro_critico.exe"`, `"System Alert"`, `"bash — dev"`) e `text` conciso (digitado frame a frame), escolhendo `icon` (`info`, `warning`, `error`, `terminal`, `none`) e `position` (`top_right`, `top_left`, `top`, `center`, `bottom_left`, `bottom_right`).
+   - Os timestamps (`start`, `end`) de `audio_cues`, `visual_cues`, `motion_cues`, `camera_cues`, `retro_windows` e `text_overlays` são relativos à TIMELINE PÓS-CORTE.
    - Para BGM Lo-Fi por baixo da voz, use `volume_db` entre -24 e -19 (`fade_in=1.0`, `fade_out=1.5`).
-   - Para SFX 8-bit/foley pontuais, use `volume_db` entre -12 e -5.
-   - Se o catálogo estiver vazio, deixe `audio_cues=[]` e `visual_cues=[]`.
+   - Para SFX pontuais (por padrão clique de mouse `mouse-click` quando surgem imagens/memes/destaques; o som de digitação `quick-imac-keyboard` das janelas retrô e intros já é sincronizado automaticamente pelo motor; use 8-bit apenas se solicitado), use `volume_db` entre -12 e -5.
+   - Se o catálogo estiver vazio, deixe `audio_cues=[]` e `visual_cues=[]` (mas você ainda pode usar `camera_cues`, `retro_windows`, `motion_cues` e `text_overlays` livremente!).
 7. `subtitle_replacements` (REVISÃO ORTOGRÁFICA OBRIGATÓRIA):
    - Leia toda a transcrição procurando erros fonéticos típicos do Whisper em português ou inglês técnico (ex: "megatrônica" -> "mecatrônica", "gradação" -> "graduação", "donato" -> "dom nato", "no ensalado de aula" -> "em sala de aula", "paiton" -> "Python", nomes de cidades/empresas/linguagens).
    - Liste cada correção em `subtitle_replacements` (`wrong` exatamente como aparece na transcrição, `correct` com ortografia impecável).
@@ -144,7 +189,7 @@ REGRAS CRÍTICAS:
 
 
 def _format_transcript_for_prompt(transcript: Transcript) -> str:
-    """Formata a transcrição com timestamps e destaca silêncios longos para facilitar Jump Cuts."""
+    """Formata a transcrição com timestamps, silêncios, pausas intra-frase e hesitações vocais detectadas."""
     if not transcript.segments:
         return "(Nenhuma fala detectada no áudio.)"
 
@@ -152,15 +197,117 @@ def _format_transcript_for_prompt(transcript: Transcript) -> str:
     prev_end = 0.0
     for seg in transcript.segments:
         gap = seg.start - prev_end
-        if gap >= 0.6:
+        if gap >= 0.5:
             lines.append(f"[SILÊNCIO: {prev_end:.2f}s -> {seg.start:.2f}s ({gap:.2f}s)]")
-        lines.append(f"[{seg.start:.2f}s -> {seg.end:.2f}s] {seg.text}")
+
+        # Se houver timestamps palavra-a-palavra, expõe pausas internas (>=0.35s) e hesitações ("ééé", "hum")
+        if seg.words:
+            chunk_words: list[str] = []
+            chunk_start: float | None = None
+            chunk_end: float = seg.start
+
+            def _flush_chunk() -> None:
+                nonlocal chunk_words, chunk_start
+                if chunk_words and chunk_start is not None:
+                    lines.append(f"[{chunk_start:.2f}s -> {chunk_end:.2f}s] {' '.join(chunk_words)}")
+                chunk_words = []
+                chunk_start = None
+
+            for w_idx, w in enumerate(seg.words):
+                prev_w = seg.words[w_idx - 1] if w_idx > 0 else None
+                next_w = seg.words[w_idx + 1] if w_idx + 1 < len(seg.words) else None
+
+                if prev_w is not None:
+                    inner_gap = w.start - prev_w.end
+                    if inner_gap >= 0.35:
+                        _flush_chunk()
+                        lines.append(f"[PAUSA: {prev_w.end:.2f}s -> {w.start:.2f}s ({inner_gap:.2f}s)]")
+
+                if is_hesitation_word(w, prev_w, next_w):
+                    _flush_chunk()
+                    lines.append(
+                        f"[HESITAÇÃO: {w.start:.2f}s -> {w.end:.2f}s ({w.end - w.start:.2f}s) \"{w.word.strip()}\"]"
+                    )
+                    continue
+
+                if chunk_start is None:
+                    chunk_start = w.start
+                chunk_words.append(w.word.strip())
+                chunk_end = w.end
+
+            _flush_chunk()
+        else:
+            lines.append(f"[{seg.start:.2f}s -> {seg.end:.2f}s] {seg.text}")
+
         prev_end = seg.end
 
     tail_gap = transcript.duration - prev_end
-    if tail_gap >= 0.6:
+    if tail_gap >= 0.5:
         lines.append(f"[SILÊNCIO FINAL: {prev_end:.2f}s -> {transcript.duration:.2f}s ({tail_gap:.2f}s)]")
     return "\n".join(lines)
+
+
+_SFX_TERM_RE = re.compile(r"\b(?:sfx|som|efeito\s+sonoro|barulho|audio|áudio)\b", re.IGNORECASE)
+_ORPHAN_TERM_RE = re.compile(
+    r"\b(?:sozinho|avulso|solto|órfão|orfao)\b|sem\s+(?:efeito|imagem|visual|nada)\b",
+    re.IGNORECASE,
+)
+
+
+def _requests_orphan_sfx_removal(instruction: str) -> bool:
+    return bool(_SFX_TERM_RE.search(instruction) and _ORPHAN_TERM_RE.search(instruction))
+
+
+def _visual_event_starts(plan: EditPlan) -> list[float]:
+    """Retorna todos os timestamps iniciais de eventos visuais/texto/câmera/janela do plano."""
+    starts: list[float] = []
+    starts.extend(ov.start for ov in plan.text_overlays)
+    starts.extend(vc.start for vc in plan.visual_cues)
+    starts.extend(mg.start for mg in plan.media_grids)
+    starts.extend(mc.start for mc in plan.motion_cues)
+    starts.extend(rw.start for rw in plan.retro_windows)
+    starts.extend(cc.start for cc in plan.camera_cues)
+    return starts
+
+
+def prune_orphaned_sfx(
+    plan: EditPlan,
+    *,
+    previous_plan: EditPlan | None = None,
+    user_instruction: str = "",
+    tolerance: float = 0.6,
+) -> EditPlan:
+    """Remove SFX órfãos quando seu evento visual pareado foi removido ou quando o usuário pede para tirar SFX solto."""
+    if not plan.audio_cues:
+        return plan
+
+    current_starts = _visual_event_starts(plan)
+
+    def _has_visual_partner(t: float) -> bool:
+        return any(abs(t - vs) <= tolerance for vs in current_starts)
+
+    drop_all_orphans = _requests_orphan_sfx_removal(user_instruction)
+
+    # 2. Se estamos em rodada de ajuste, identifica timestamps de eventos visuais que existiam antes e foram removidos
+    removed_visual_starts: list[float] = []
+    if previous_plan is not None:
+        for prev_t in _visual_event_starts(previous_plan):
+            if not _has_visual_partner(prev_t):
+                removed_visual_starts.append(prev_t)
+
+    if not drop_all_orphans and not removed_visual_starts:
+        return plan
+
+    kept_audio = []
+    for cue in plan.audio_cues:
+        if cue.kind == "sfx" and not _has_visual_partner(cue.start):
+            if drop_all_orphans or any(abs(cue.start - rt) <= tolerance for rt in removed_visual_starts):
+                continue
+        kept_audio.append(cue)
+
+    if len(kept_audio) == len(plan.audio_cues):
+        return plan
+    return plan.model_copy(update={"audio_cues": kept_audio})
 
 
 class AIDirector:
@@ -169,10 +316,10 @@ class AIDirector:
     def __init__(self, settings: Settings, assets_manager: AssetsManager) -> None:
         self.settings = settings
         self.assets_manager = assets_manager
-        # Timeout de 25s por tentativa para falhar rápido e acionar o próximo modelo Flash
+        # Timeout de 50s por tentativa para permitir que modelos Flash completos (não-lite) concluam planos longos
         self._client = genai.Client(
             api_key=settings.gemini_api_key,
-            http_options=types.HttpOptions(timeout=25_000),
+            http_options=types.HttpOptions(timeout=50_000),
         )
         self._candidate_models: list[str] = []
 
@@ -213,9 +360,9 @@ class AIDirector:
             "response_schema": build_gemini_response_schema(EditPlan),
             "temperature": 0.2,
         }
-        # Limita thinking_budget para respostas JSON rápidas (evita espera de minutos)
+        # Limita thinking_budget para respostas JSON rápidas sem cair por timeout para modelos lite
         if hasattr(types, "ThinkingConfig"):
-            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=1024)
+            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=512)
 
         return self._client.models.generate_content(
             model=model_name,
@@ -311,11 +458,30 @@ class AIDirector:
             cid = self.assets_manager.resolve_asset_id(cue.asset_id)
             if cid:
                 normalized_visual.append(cue.model_copy(update={"asset_id": cid}))
-        plan = plan.model_copy(update={"audio_cues": normalized_audio, "visual_cues": normalized_visual})
+        normalized_grids = []
+        for grid in plan.media_grids:
+            resolved_ids = [
+                cid for aid in grid.asset_ids
+                if (cid := self.assets_manager.resolve_asset_id(aid))
+            ]
+            if resolved_ids:
+                normalized_grids.append(grid.model_copy(update={"asset_ids": resolved_ids}))
+        plan = plan.model_copy(
+            update={
+                "audio_cues": normalized_audio,
+                "visual_cues": normalized_visual,
+                "media_grids": normalized_grids,
+            }
+        )
 
         sanitized = plan.sanitized(
             video_duration=metadata.duration,
             valid_asset_ids=self.assets_manager.valid_asset_ids(),
+        )
+        sanitized = prune_orphaned_sfx(
+            sanitized,
+            previous_plan=previous_plan,
+            user_instruction=user_instruction,
         )
         logger.debug("=== EDIT PLAN SANITIZADO ===\n%s\n=== FIM DO EDIT PLAN ===", sanitized.model_dump_json(indent=2))
         return sanitized
