@@ -113,6 +113,7 @@ def build_remotion_props(
     polished_audio_path: Path | None = None,
     typing_audio_path: Path | None = None,
     gif_mp4_overrides: dict[str, Path] | None = None,
+    audio_wav_overrides: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     """Constrói o dicionário JSON de props consumido pela composição ``MainVideo``."""
     plan: EditPlan = request.plan
@@ -120,14 +121,28 @@ def build_remotion_props(
     fps = max(24, min(60, round(metadata.fps or 30.0)))
     width, height = compute_remotion_canvas(metadata, plan.framing.aspect_ratio)
 
-    # 1. Segmentos de corte com timeline acumulada e zoom alternado
+    # 1. Segmentos de corte com timeline acumulada, zoom alternado e câmera dinâmica
     segments_props: list[dict[str, Any]] = []
     timeline_cursor = 0.0
+    prev_end_zoom = 1.0
     for idx, seg in enumerate(plan.segments):
         dur = max(0.05, seg.end - seg.start)
         seg_zoom = seg.zoom
-        if plan.framing.alternate_cut_zoom and seg_zoom <= 1.001:
-            seg_zoom = 1.07 if idx % 2 == 1 else 1.0
+        camera_motion = seg.camera_motion
+        if camera_motion == "snap_zoom":
+            if seg_zoom <= 1.001:
+                seg_zoom = 1.15 if prev_end_zoom <= 1.05 else 1.0
+            zoom_from = prev_end_zoom
+            zoom_to = seg_zoom
+        elif camera_motion == "slow_push_in":
+            zoom_from = seg_zoom
+            zoom_to = round(seg_zoom * 1.05, 4)
+        else:
+            if plan.framing.alternate_cut_zoom and seg_zoom <= 1.001:
+                seg_zoom = 1.07 if idx % 2 == 1 else 1.0
+            zoom_from = seg_zoom
+            zoom_to = seg_zoom
+
         segments_props.append(
             {
                 "sourceStart": round(seg.start, 4),
@@ -135,8 +150,12 @@ def build_remotion_props(
                 "timelineStart": round(timeline_cursor, 4),
                 "duration": round(dur, 4),
                 "zoom": round(seg_zoom, 4),
+                "cameraMotion": camera_motion,
+                "zoomFrom": round(zoom_from, 4),
+                "zoomTo": round(zoom_to, 4),
             }
         )
+        prev_end_zoom = zoom_to
         timeline_cursor += dur
 
     total_duration = max(0.5, timeline_cursor)
@@ -159,8 +178,8 @@ def build_remotion_props(
         for w in remapped_words
     ]
 
-    # 3. Snap de impact words + overlays de texto
-    snapped_plan = snap_impact_cues_to_words(plan, remapped_words)
+    # 3. Snap de impact words, PiP/memes, câmera e janelas retrô na mesma timeline exata das legendas
+    snapped_plan = snap_impact_cues_to_words(plan, remapped_words, already_remapped=True)
     text_overlays_props = [
         {
             "text": ov.text,
@@ -175,15 +194,25 @@ def build_remotion_props(
         for ov in snapped_plan.text_overlays
     ]
 
-    # 4. Visual cues (B-roll, memes, GIFs animados convertidos para MP4)
+    # 4. Visual cues (B-roll, memes, PiP flutuantes, GIFs animados convertidos para MP4)
     gif_overrides = gif_mp4_overrides or {}
+    _VISUAL_POSITION_TO_MODE = {
+        "fullscreen": "fullscreen",
+        "pip_top_right": "pip_top_right",
+        "pip_top_left": "pip_top_left",
+        "pip_bottom_right": "pip_bottom_right",
+        "pip_bottom_left": "pip_bottom_left",
+        "top": "top_overlay",
+        "bottom": "bottom_overlay",
+        "center": "center_overlay",
+    }
     visual_cues_props: list[dict[str, Any]] = []
     for cue in snapped_plan.visual_cues:
         asset_path = gif_overrides.get(cue.asset_id) or assets_manager.resolve_asset_path(cue.asset_id)
         if asset_path is None or not asset_path.is_file():
             continue
         is_video = asset_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}
-        mode = "fullscreen" if cue.position == "fullscreen" else "center_overlay"
+        mode = _VISUAL_POSITION_TO_MODE.get(cue.position, "center_overlay")
         visual_cues_props.append(
             {
                 "url": server.register(asset_path),
@@ -192,6 +221,9 @@ def build_remotion_props(
                 "endSec": round(min(total_duration, max(cue.start + 0.2, cue.end)), 3),
                 "mode": mode,
                 "scale": cue.scale_ratio,
+                "opacity": cue.opacity,
+                "borderStyle": cue.border_style,
+                "animatePop": cue.animate_pop,
             }
         )
 
@@ -209,11 +241,42 @@ def build_remotion_props(
         for mc in snapped_plan.motion_cues
     ]
 
-    # 5. Áudio: BGM + SFX (convertendo volume_db em ganho linear)
+    # 4c. Camera cues (Snap Zoom & Slow Push-in na timeline pós-corte)
+    camera_cues_props = [
+        {
+            "kind": cc.kind,
+            "startSec": round(cc.start, 3),
+            "endSec": round(min(total_duration, max(cc.start + 0.2, cc.end)), 3),
+            "targetScale": round(
+                cc.target_scale if cc.target_scale is not None else (1.15 if cc.kind == "snap_zoom" else 1.05),
+                4,
+            ),
+        }
+        for cc in snapped_plan.camera_cues
+    ]
+
+    # 4d. Retro windows (caixas de diálogo Windows 95/98, macOS clássico e CLI com digitação)
+    retro_windows_props = [
+        {
+            "style": rw.style,
+            "title": rw.title,
+            "text": rw.text,
+            "startSec": round(rw.start, 3),
+            "endSec": round(min(total_duration, max(rw.start + 0.3, rw.end)), 3),
+            "position": rw.position,
+            "icon": rw.icon,
+            "accentColor": rw.accent_color,
+            "scale": rw.scale,
+        }
+        for rw in snapped_plan.retro_windows
+    ]
+
+    # 5. Áudio: BGM + SFX (convertendo volume_db em ganho linear; prefere overrides WAV para compatibilidade Chromium)
+    audio_overrides = audio_wav_overrides or {}
     bgm_prop: dict[str, Any] | None = None
     sfx_props: list[dict[str, Any]] = []
     for audio_cue in snapped_plan.audio_cues:
-        audio_path = assets_manager.resolve_asset_path(audio_cue.asset_id)
+        audio_path = audio_overrides.get(audio_cue.asset_id) or assets_manager.resolve_asset_path(audio_cue.asset_id)
         if audio_path is None or not audio_path.is_file():
             continue
         linear_vol = round(min(2.0, max(0.01, 10 ** (audio_cue.volume_db / 20.0))), 4)
@@ -276,6 +339,8 @@ def build_remotion_props(
         "textOverlays": text_overlays_props,
         "visualCues": visual_cues_props,
         "motionCues": motion_cues_props,
+        "cameraCues": camera_cues_props,
+        "retroWindows": retro_windows_props,
         "sfxCues": sfx_props,
         "fonts": fonts_props,
         "fontWeights": font_weights_map,
@@ -328,9 +393,16 @@ class RemotionRenderer(BaseVideoRenderer):
 
         filter_parts: list[str] = []
         concat_inputs: list[str] = []
+        multi_seg = len(request.plan.segments) > 1
         for idx, seg in enumerate(request.plan.segments):
+            seg_dur = max(0.05, seg.end - seg.start)
+            fade_expr = ""
+            if multi_seg and seg_dur > 0.08:
+                fade_d = 0.018
+                fade_out_st = max(0.0, seg_dur - fade_d)
+                fade_expr = f",afade=t=in:st=0:d={fade_d:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}"
             filter_parts.append(
-                f"[0:a]atrim=start={seg.start:.3f}:end={seg.end:.3f},asetpts=PTS-STARTPTS[a{idx}]"
+                f"[0:a]atrim=start={seg.start:.3f}:end={seg.end:.3f},asetpts=PTS-STARTPTS{fade_expr}[a{idx}]"
             )
             concat_inputs.append(f"[a{idx}]")
 
@@ -478,6 +550,54 @@ class RemotionRenderer(BaseVideoRenderer):
 
         return overrides
 
+    async def _prepare_audio_cues_wav(
+        self,
+        request: RenderRequest,
+        work_dir: Path,
+    ) -> dict[str, Path]:
+        """Converte BGM/SFX em MP3/M4A para WAV limpo (sem capa MJPEG) para compatibilidade total no Chromium headless."""
+        overrides: dict[str, Path] = {}
+        ffmpeg_bin = _find_ffmpeg()
+        edited_dur = max(0.5, request.plan.edited_duration)
+
+        for idx, cue in enumerate(request.plan.audio_cues):
+            if cue.asset_id in overrides:
+                continue
+            asset_path = self._assets_manager.resolve_asset_path(cue.asset_id)
+            if asset_path is None or not asset_path.is_file():
+                continue
+            if asset_path.suffix.lower() == ".wav":
+                continue
+
+            out_wav = work_dir / f"audio_{idx}_{asset_path.stem[:24]}.wav"
+            cmd = [ffmpeg_bin, "-y"]
+            if cue.kind == "bgm":
+                cmd.extend(["-stream_loop", "-1", "-i", str(asset_path), "-t", f"{edited_dur:.2f}"])
+                af_parts: list[str] = []
+                if cue.fade_in > 0:
+                    af_parts.append(f"afade=t=in:st=0:d={cue.fade_in:.2f}")
+                if cue.fade_out > 0 and edited_dur > cue.fade_out:
+                    st_out = max(0.0, edited_dur - cue.fade_out)
+                    af_parts.append(f"afade=t=out:st={st_out:.2f}:d={cue.fade_out:.2f}")
+                if af_parts:
+                    cmd.extend(["-af", ",".join(af_parts)])
+            else:
+                cmd.extend(["-i", str(asset_path)])
+
+            cmd.extend(["-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(out_wav)])
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await proc.communicate()
+            if proc.returncode == 0 and out_wav.is_file():
+                overrides[cue.asset_id] = out_wav
+            else:
+                logger.warning("Falha ao converter áudio %s para WAV; mantendo arquivo original.", asset_path.name)
+
+        return overrides
+
     async def _render_with_remotion(
         self,
         request: RenderRequest,
@@ -502,6 +622,7 @@ class RemotionRenderer(BaseVideoRenderer):
         try:
             polished_audio = await self._preprocess_voice_audio(request, work_dir)
             gif_overrides = await self._prepare_gif_cues(request, work_dir)
+            audio_overrides = await self._prepare_audio_cues_wav(request, work_dir)
             if request.plan.intro_card.enabled and request.plan.intro_card.text.strip():
                 typing_audio = work_dir / "intro_typing.wav"
                 generate_typewriter_wav(request.plan.intro_card, typing_audio)
@@ -515,6 +636,7 @@ class RemotionRenderer(BaseVideoRenderer):
                     polished_audio_path=polished_audio,
                     typing_audio_path=typing_audio,
                     gif_mp4_overrides=gif_overrides,
+                    audio_wav_overrides=audio_overrides,
                 )
                 props_path.write_text(
                     json.dumps(props, ensure_ascii=False, indent=2),
@@ -579,7 +701,7 @@ class RemotionRenderer(BaseVideoRenderer):
 
                 return_code = await proc.wait()
                 if return_code != 0 or not request.output_video.is_file():
-                    tail_text = "\n".join(output_tail[-12:])
+                    tail_text = "\n".join(output_tail[-30:])
                     raise RuntimeError(
                         f"Remotion CLI falhou (exit={return_code}):\n{tail_text}"
                     )

@@ -15,6 +15,8 @@ export const BRAND_PALETTE: Record<AccentColorName, string> = {
   yellow: "#FFE15D",
 };
 
+export type CameraMotionType = "none" | "snap_zoom" | "slow_push_in";
+
 export interface TimelineSegmentProp {
   /** Start time in the ORIGINAL source video (seconds). */
   sourceStart: number;
@@ -26,6 +28,12 @@ export interface TimelineSegmentProp {
   duration: number;
   /** Per-segment zoom factor (e.g. 1.0 to 1.15). */
   zoom: number;
+  /** Dynamic camera motion applied to this segment. */
+  cameraMotion?: CameraMotionType;
+  /** Starting scale for animated segment zoom. */
+  zoomFrom?: number;
+  /** Ending/target scale for animated segment zoom. */
+  zoomTo?: number;
 }
 
 export interface WordProp {
@@ -72,12 +80,47 @@ export interface TextOverlayProp {
   accentColor: AccentColorName;
 }
 
+export type VisualCueMode =
+  | "fullscreen"
+  | "pip_top_right"
+  | "pip_top_left"
+  | "pip_bottom_right"
+  | "pip_bottom_left"
+  | "top_overlay"
+  | "bottom_overlay"
+  | "center_overlay";
+
 export interface VisualCueProp {
   url: string;
   kind: "video" | "image";
   startSec: number;
   endSec: number;
-  mode: "fullscreen" | "pip_top_right" | "pip_top_left" | "center_overlay";
+  mode: VisualCueMode;
+  scale: number;
+  opacity?: number;
+  borderStyle?: "none" | "white_rounded" | "glass";
+  animatePop?: boolean;
+}
+
+export interface CameraCueProp {
+  kind: "snap_zoom" | "slow_push_in";
+  startSec: number;
+  endSec: number;
+  targetScale: number;
+}
+
+export type RetroWindowStyle = "win95" | "macos_classic" | "retro_cli";
+export type RetroWindowIcon = "info" | "warning" | "error" | "terminal" | "none";
+
+export interface RetroWindowProp {
+  style: RetroWindowStyle;
+  title: string;
+  text: string;
+  startSec: number;
+  endSec: number;
+  position: "top" | "top_left" | "top_right" | "center" | "bottom_left" | "bottom_right";
+  icon: RetroWindowIcon;
+  accentColor: AccentColorName;
   scale: number;
 }
 
@@ -157,6 +200,12 @@ export type MainVideoProps = {
   /** Procedural animated React/SVG doodles, pixel stickers, and timeskip cards. */
   motionCues: MotionCueProp[];
 
+  /** Timeline-level dynamic camera effects (Snap Zoom & Slow Push-in). */
+  cameraCues?: CameraCueProp[];
+
+  /** Floating retro OS / CLI dialog windows with frame-by-frame typing. */
+  retroWindows?: RetroWindowProp[];
+
   /** Background music & sound effects. */
   bgm?: {
     url: string;
@@ -225,6 +274,8 @@ export const DEFAULT_MAIN_VIDEO_PROPS: MainVideoProps = {
   textOverlays: [],
   visualCues: [],
   motionCues: [],
+  cameraCues: [],
+  retroWindows: [],
   sfxCues: [],
   fonts: [],
   fontWeights: {},

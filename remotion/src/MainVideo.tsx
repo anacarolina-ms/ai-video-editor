@@ -2,90 +2,21 @@ import React, { useEffect, useState } from "react";
 import {
   AbsoluteFill,
   Audio,
-  Img,
-  OffthreadVideo,
   Sequence,
   continueRender,
   delayRender,
   useVideoConfig,
 } from "remotion";
 import { AnimatedCaptions } from "./components/AnimatedCaptions";
+import { AnimatedVideoSegment, CameraMotionLayer } from "./components/CameraMotion";
+import { FloatingOverlay } from "./components/FloatingOverlay";
 import { ImpactWords } from "./components/ImpactWords";
 import { MotionAssets } from "./components/MotionAssets";
+import { RetroWindows } from "./components/RetroWindow";
 import { RpgIntro } from "./components/RpgIntro";
 import { TerminalIntro } from "./components/TerminalIntro";
 import { Watermark } from "./components/Watermark";
-import { MainVideoProps, VisualCueProp } from "./types";
-
-const VisualCueLayer: React.FC<{ cue: VisualCueProp }> = ({ cue }) => {
-  const { width, height } = useVideoConfig();
-
-  const mediaStyle: React.CSSProperties = {
-    width: "100%",
-    height: "100%",
-    objectFit: cue.mode === "fullscreen" ? "cover" : "contain",
-  };
-
-  let containerStyle: React.CSSProperties = {
-    position: "absolute",
-    inset: 0,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    pointerEvents: "none",
-  };
-
-  if (cue.mode === "pip_top_right") {
-    const boxW = Math.round(width * Math.min(0.42, Math.max(0.18, cue.scale || 0.28)));
-    containerStyle = {
-      position: "absolute",
-      top: 48,
-      right: 48,
-      width: boxW,
-      height: Math.round(boxW * 0.75),
-      borderRadius: 16,
-      overflow: "hidden",
-      boxShadow: "0 16px 40px rgba(0,0,0,0.4)",
-      pointerEvents: "none",
-    };
-  } else if (cue.mode === "pip_top_left") {
-    const boxW = Math.round(width * Math.min(0.42, Math.max(0.18, cue.scale || 0.28)));
-    containerStyle = {
-      position: "absolute",
-      top: 48,
-      left: 48,
-      width: boxW,
-      height: Math.round(boxW * 0.75),
-      borderRadius: 16,
-      overflow: "hidden",
-      boxShadow: "0 16px 40px rgba(0,0,0,0.4)",
-      pointerEvents: "none",
-    };
-  } else if (cue.mode === "center_overlay") {
-    const boxW = Math.round(width * Math.min(0.65, Math.max(0.2, cue.scale || 0.35)));
-    containerStyle = {
-      position: "absolute",
-      left: Math.round((width - boxW) / 2),
-      top: Math.round(height * 0.16),
-      width: boxW,
-      height: Math.round(height * 0.38),
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      pointerEvents: "none",
-    };
-  }
-
-  return (
-    <div style={containerStyle}>
-      {cue.kind === "video" ? (
-        <OffthreadVideo src={cue.url} muted style={mediaStyle} />
-      ) : (
-        <Img src={cue.url} style={mediaStyle} />
-      )}
-    </div>
-  );
-};
+import { MainVideoProps } from "./types";
 
 export const MainVideo: React.FC<MainVideoProps> = (props) => {
   const { fps, durationInFrames } = useVideoConfig();
@@ -148,41 +79,36 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#000000", overflow: "hidden" }}>
-      {/* 1. Base video segments */}
-      {props.sourceVideoUrl &&
-        props.segments.map((seg, idx) => {
-          const from = Math.max(0, Math.round(seg.timelineStart * fps));
-          const segFrames = Math.max(1, Math.round(seg.duration * fps));
-          const startFrom = Math.max(0, Math.round(seg.sourceStart * fps));
-          const endAt = Math.max(startFrom + 1, Math.round(seg.sourceEnd * fps));
-          const totalZoom = Math.max(1, (seg.zoom || 1) * (props.globalZoom || 1));
+      {/* 1. Base video segments with dynamic camera motion (Snap Zoom & Slow Push-in) */}
+      <CameraMotionLayer cues={props.cameraCues || []}>
+        {props.sourceVideoUrl &&
+          props.segments.map((seg, idx) => {
+            const from = Math.max(0, Math.round(seg.timelineStart * fps));
+            const segFrames = Math.max(1, Math.round(seg.duration * fps));
+            const startFrom = Math.max(0, Math.round(seg.sourceStart * fps));
+            const endAt = Math.max(startFrom + 1, Math.round(seg.sourceEnd * fps));
 
-          return (
-            <Sequence
-              key={`seg-${idx}-${from}`}
-              from={from}
-              durationInFrames={segFrames}
-            >
-              <AbsoluteFill style={{ overflow: "hidden" }}>
-                <OffthreadVideo
+            return (
+              <Sequence
+                key={`seg-${idx}-${from}`}
+                from={from}
+                durationInFrames={segFrames}
+              >
+                <AnimatedVideoSegment
                   src={props.sourceVideoUrl}
+                  segment={seg}
                   startFrom={startFrom}
                   endAt={endAt}
+                  durationFrames={segFrames}
                   muted={Boolean(props.polishedAudioUrl)}
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "cover",
-                    objectPosition,
-                    filter: videoFilter,
-                    transform: `scale(${totalZoom})`,
-                    transformOrigin: "center center",
-                  }}
+                  globalZoom={props.globalZoom}
+                  objectPosition={objectPosition}
+                  videoFilter={videoFilter}
                 />
-              </AbsoluteFill>
-            </Sequence>
-          );
-        })}
+              </Sequence>
+            );
+          })}
+      </CameraMotionLayer>
 
       {/* 2. Optional subtle 35mm analog grain texture */}
       {props.filmGrain35mm && (
@@ -199,13 +125,13 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         />
       )}
 
-      {/* 3. Visual cues (B-roll, stickers, overlays) */}
+      {/* 3. Visual cues (Floating PiP, memes, B-roll, overlays with spring pop) */}
       {props.visualCues.map((cue, idx) => {
         const from = Math.max(0, Math.round(cue.startSec * fps));
         const dur = Math.max(1, Math.round((cue.endSec - cue.startSec) * fps));
         return (
           <Sequence key={`vcue-${idx}-${from}`} from={from} durationInFrames={dur}>
-            <VisualCueLayer cue={cue} />
+            <FloatingOverlay cue={cue} durationFrames={dur} />
           </Sequence>
         );
       })}
@@ -257,6 +183,7 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
       )}
 
       <MotionAssets cues={props.motionCues || []} />
+      <RetroWindows windows={props.retroWindows || []} />
       <ImpactWords overlays={props.textOverlays} fontWeights={props.fontWeights} />
       <AnimatedCaptions
         words={props.words}

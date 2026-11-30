@@ -4,7 +4,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from models import AudioAssetCue, CutSegment, EditPlan, SubtitleConfig, SubtitleReplacement, TextOverlayCue, WordTimestamp
+from models import (
+    AudioAssetCue,
+    CameraEffectCue,
+    CutSegment,
+    EditPlan,
+    RetroWindowCue,
+    SubtitleConfig,
+    SubtitleReplacement,
+    TextOverlayCue,
+    VisualAssetCue,
+    WordTimestamp,
+)
 from subtitle_builder import (
     ACCENT_ASS_COLORS,
     apply_subtitle_replacements,
@@ -145,3 +156,74 @@ def test_snap_impact_cues_to_exact_spoken_word_and_shifts_sfx() -> None:
     snapped = snap_impact_cues_to_words(plan, words)
     assert snapped.text_overlays[0].start == 13.45
     assert snapped.audio_cues[0].start == 13.45
+
+
+def test_snap_syncs_impact_pip_camera_and_retro_across_jump_cuts() -> None:
+    # Original timeline has a 5.0s silence gap between 2.0s and 7.0s
+    words = [
+        WordTimestamp(word="Oi", start=0.2, end=0.5),
+        WordTimestamp(word="pessoal,", start=0.5, end=1.1),
+        WordTimestamp(word="deu", start=7.4, end=7.6),
+        WordTimestamp(word="um", start=7.6, end=7.75),
+        WordTimestamp(word="erro", start=7.75, end=8.2),
+        WordTimestamp(word="bizarro", start=8.2, end=8.8),
+        WordTimestamp(word="no", start=8.9, end=9.1),
+        WordTimestamp(word="código", start=9.1, end=9.7),
+    ]
+    plan = EditPlan(
+        summary_pt="Teste sync com jump cuts",
+        segments=[
+            CutSegment(start=0.0, end=2.0),   # edited: 0.0 -> 2.0
+            CutSegment(start=7.0, end=10.5),  # edited: 2.0 -> 5.5 (shift -5.0s)
+        ],
+        text_overlays=[
+            TextOverlayCue(
+                text="BIZARRO",
+                kind="impact_word",
+                start=4.8,  # Gemini errou a estimativa
+                end=6.0,
+                accent_color="pink",
+            )
+        ],
+        visual_cues=[
+            VisualAssetCue(
+                asset_id="meme_erro",
+                kind="image",
+                start=1.0,  # Gemini errou a estimativa
+                end=3.0,
+                position="pip_top_right",
+                anchor_text="deu um erro",
+            )
+        ],
+        camera_cues=[
+            CameraEffectCue(
+                kind="snap_zoom",
+                start=4.0,
+                end=5.0,
+                anchor_text="bizarro",
+            )
+        ],
+        retro_windows=[
+            RetroWindowCue(
+                style="win95",
+                title="bug.exe",
+                text="Erro no código!",
+                start=2.0,
+                end=4.0,
+                anchor_text="no codigo",  # sem acento deve casar com "código"
+            )
+        ],
+        audio_cues=[
+            AudioAssetCue(asset_id="sfx_pop", kind="sfx", start=1.0, volume_db=-6.0),
+        ],
+    )
+
+    snapped = snap_impact_cues_to_words(plan, words)
+    # "deu um erro" -> 7.4 - 5.0 = 2.4s
+    assert snapped.visual_cues[0].start == 2.4
+    assert snapped.audio_cues[0].start == 2.4
+    # "bizarro" -> 8.2 - 5.0 = 3.2s
+    assert snapped.text_overlays[0].start == 3.2
+    assert snapped.camera_cues[0].start == 3.2
+    # "no código" -> 8.9 - 5.0 = 3.9s
+    assert snapped.retro_windows[0].start == 3.9

@@ -14,6 +14,7 @@ Suporta:
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 
 from models import (
@@ -152,6 +153,70 @@ def _normalize_token(token: str) -> str:
     return re.sub(r"[^\wÀ-ÿ]+", "", token.lower())
 
 
+def _normalize_match_token(token: str) -> str:
+    """Normaliza token removendo pontuação e acentos para casamento robusto com Whisper."""
+    decomposed = unicodedata.normalize("NFKD", token.lower())
+    without_accents = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]+", "", without_accents)
+
+
+def _token_matches(word_tok: str, target_tok: str) -> bool:
+    if not word_tok or not target_tok:
+        return False
+    if word_tok == target_tok:
+        return True
+    if len(target_tok) >= 5 and len(word_tok) >= 5 and word_tok[:5] == target_tok[:5]:
+        return True
+    return False
+
+
+def _find_anchor_span(
+    anchor_text: str,
+    remapped: list[WordTimestamp],
+    norm_words: list[str],
+    estimated_start: float,
+) -> tuple[float, float] | None:
+    """Localiza o intervalo exato (start, end) da fala correspondente a `anchor_text` na timeline das legendas."""
+    raw_tokens = [_normalize_match_token(t) for t in anchor_text.split()]
+    tokens = [t for t in raw_tokens if t]
+    if not tokens or not remapped:
+        return None
+
+    # 1. Busca sequência exata de N palavras
+    n = len(tokens)
+    phrase_matches: list[tuple[float, float, float]] = []
+    for idx in range(0, len(norm_words) - n + 1):
+        if all(_token_matches(norm_words[idx + j], tokens[j]) for j in range(n)):
+            span_start = remapped[idx].start
+            span_end = remapped[idx + n - 1].end
+            phrase_matches.append((abs(span_start - estimated_start), span_start, span_end))
+
+    if phrase_matches:
+        phrase_matches.sort(key=lambda item: item[0])
+        best_dist, best_start, best_end = phrase_matches[0]
+        # Se houver apenas 1 ocorrência na fala inteira, ou se estiver próxima (<= 25s), aceita o snap
+        if len(phrase_matches) == 1 or best_dist <= 25.0:
+            return best_start, best_end
+
+    # 2. Fallback: busca a palavra de conteúdo mais específica (>= 4 chars) próxima ao timestamp estimado
+    content_tokens = sorted([t for t in tokens if len(t) >= 4], key=len, reverse=True)
+    if not content_tokens:
+        content_tokens = [t for t in tokens if len(t) >= 3]
+    for target in content_tokens:
+        word_matches: list[tuple[float, float, float]] = []
+        for idx, nw in enumerate(norm_words):
+            if _token_matches(nw, target):
+                w = remapped[idx]
+                word_matches.append((abs(w.start - estimated_start), w.start, w.end))
+        if word_matches:
+            word_matches.sort(key=lambda item: item[0])
+            best_dist, best_start, best_end = word_matches[0]
+            if len(word_matches) == 1 or best_dist <= 10.0:
+                return best_start, best_end
+
+    return None
+
+
 def apply_subtitle_replacements(
     words: list[WordTimestamp],
     replacements: list[SubtitleReplacement],
@@ -197,49 +262,102 @@ def apply_subtitle_replacements(
     return current
 
 
-def snap_impact_cues_to_words(plan: EditPlan, original_words: list[WordTimestamp]) -> EditPlan:
-    """Alinha `impact_word` (e SFX pareado) ao milissegundo exato da palavra falada na timeline pós-corte."""
-    if not plan.text_overlays or not original_words:
+def snap_impact_cues_to_words(
+    plan: EditPlan,
+    original_words: list[WordTimestamp],
+    *,
+    already_remapped: bool = False,
+) -> EditPlan:
+    """Alinha `impact_word`, PiP/memes (`visual_cues`), `camera_cues`, `retro_windows` e SFX
+    ao milissegundo exato da palavra falada na timeline pós-corte (mesma base das legendas coloridas).
+    """
+    if not original_words:
+        return plan
+    if not (plan.text_overlays or plan.visual_cues or plan.camera_cues or plan.retro_windows):
         return plan
 
-    remapped = remap_words_to_edited_timeline(original_words, plan.segments)
-    if plan.subtitle_replacements:
-        remapped = apply_subtitle_replacements(remapped, plan.subtitle_replacements)
+    if already_remapped:
+        remapped = list(original_words)
+    else:
+        remapped = remap_words_to_edited_timeline(original_words, plan.segments)
+        if plan.subtitle_replacements:
+            remapped = apply_subtitle_replacements(remapped, plan.subtitle_replacements)
     if not remapped:
         return plan
 
-    norm_words = [_normalize_token(w.word) for w in remapped]
-    new_overlays: list[TextOverlayCue] = []
+    norm_words = [_normalize_match_token(w.word) for w in remapped]
+    edited_dur = plan.edited_duration
     sfx_shifts: list[tuple[float, float]] = []
 
+    # 1. Text overlays (impact_word usa anchor_text ou o próprio text; outros tipos usam anchor_text)
+    new_overlays: list[TextOverlayCue] = []
     for ov in plan.text_overlays:
-        if ov.kind != "impact_word":
+        anchor = ov.anchor_text or (ov.text if ov.kind == "impact_word" else None)
+        if not anchor:
             new_overlays.append(ov)
             continue
 
-        target_tokens = [_normalize_token(t) for t in ov.text.split() if len(_normalize_token(t)) >= 3]
-        best_start: float | None = None
-        best_dist = 6.0  # busca dentro de ±6s do timestamp estimado pelo Gemini
-
-        if target_tokens:
-            first_tok = target_tokens[0]
-            for idx, nw in enumerate(norm_words):
-                if nw == first_tok or (len(first_tok) >= 5 and nw.startswith(first_tok[:5])):
-                    cand_start = remapped[idx].start
-                    dist = abs(cand_start - ov.start)
-                    if dist < best_dist:
-                        best_dist = dist
-                        best_start = cand_start
-
-        if best_start is not None:
-            dur = max(0.6, ov.end - ov.start)
-            snapped_start = round(best_start, 3)
-            snapped_end = round(min(plan.edited_duration, snapped_start + dur), 3)
+        span = _find_anchor_span(anchor, remapped, norm_words, ov.start)
+        if span is not None:
+            span_start, span_end = span
+            base_dur = max(0.6, ov.end - ov.start)
+            dur = max(base_dur, (span_end - span_start) + 0.35) if ov.kind == "impact_word" else base_dur
+            snapped_start = round(span_start, 3)
+            snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
             sfx_shifts.append((ov.start, snapped_start))
             new_overlays.append(ov.model_copy(update={"start": snapped_start, "end": snapped_end}))
         else:
             new_overlays.append(ov)
 
+    # 2. Visual cues (PiP / Memes / B-roll com anchor_text)
+    new_visual_cues = []
+    for vc in plan.visual_cues:
+        if not vc.anchor_text:
+            new_visual_cues.append(vc)
+            continue
+        span = _find_anchor_span(vc.anchor_text, remapped, norm_words, vc.start)
+        if span is not None:
+            dur = max(0.4, vc.end - vc.start)
+            snapped_start = round(span[0], 3)
+            snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
+            sfx_shifts.append((vc.start, snapped_start))
+            new_visual_cues.append(vc.model_copy(update={"start": snapped_start, "end": snapped_end}))
+        else:
+            new_visual_cues.append(vc)
+
+    # 3. Camera cues (Snap Zoom / Slow Push-in com anchor_text)
+    new_camera_cues = []
+    for cc in plan.camera_cues:
+        if not cc.anchor_text:
+            new_camera_cues.append(cc)
+            continue
+        span = _find_anchor_span(cc.anchor_text, remapped, norm_words, cc.start)
+        if span is not None:
+            dur = max(0.3, cc.end - cc.start)
+            snapped_start = round(span[0], 3)
+            snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
+            sfx_shifts.append((cc.start, snapped_start))
+            new_camera_cues.append(cc.model_copy(update={"start": snapped_start, "end": snapped_end}))
+        else:
+            new_camera_cues.append(cc)
+
+    # 4. Retro windows (Win95 / macOS / CLI com anchor_text)
+    new_retro_windows = []
+    for rw in plan.retro_windows:
+        if not rw.anchor_text:
+            new_retro_windows.append(rw)
+            continue
+        span = _find_anchor_span(rw.anchor_text, remapped, norm_words, rw.start)
+        if span is not None:
+            dur = max(0.6, rw.end - rw.start)
+            snapped_start = round(span[0], 3)
+            snapped_end = round(min(edited_dur, max(snapped_start + 0.3, snapped_start + dur)), 3)
+            sfx_shifts.append((rw.start, snapped_start))
+            new_retro_windows.append(rw.model_copy(update={"start": snapped_start, "end": snapped_end}))
+        else:
+            new_retro_windows.append(rw)
+
+    # 5. Alinha SFX pareados ao mesmo timestamp original dos cues sincronizados
     new_audio_cues = list(plan.audio_cues)
     if sfx_shifts:
         updated_audio = []
@@ -251,7 +369,15 @@ def snap_impact_cues_to_words(plan: EditPlan, original_words: list[WordTimestamp
             updated_audio.append(cue)
         new_audio_cues = updated_audio
 
-    return plan.model_copy(update={"text_overlays": new_overlays, "audio_cues": new_audio_cues})
+    return plan.model_copy(
+        update={
+            "text_overlays": new_overlays,
+            "visual_cues": new_visual_cues,
+            "camera_cues": new_camera_cues,
+            "retro_windows": new_retro_windows,
+            "audio_cues": new_audio_cues,
+        }
+    )
 
 
 def compute_typewriter_schedule(text: str, total_duration: float) -> list[tuple[float, str]]:

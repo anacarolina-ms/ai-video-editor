@@ -167,9 +167,30 @@ def _build_crop_and_scale_filter(
     return ",".join(filters)
 
 
-def _overlay_xy_expression(position: Literal["fullscreen", "center", "top", "bottom"], *, is_underline: bool = False) -> str:
+def _overlay_xy_expression(
+    position: Literal[
+        "fullscreen",
+        "center",
+        "top",
+        "bottom",
+        "pip_top_right",
+        "pip_top_left",
+        "pip_bottom_right",
+        "pip_bottom_left",
+    ],
+    *,
+    is_underline: bool = False,
+) -> str:
     if position == "fullscreen":
         return "0:0"
+    if position == "pip_top_right":
+        return "W-w-48:48"
+    if position == "pip_top_left":
+        return "48:48"
+    if position == "pip_bottom_right":
+        return "W-w-48:H-h-140"
+    if position == "pip_bottom_left":
+        return "48:H-h-140"
     if position == "top":
         return "(W-w)/2:H*0.175" if is_underline else "(W-w)/2:H*0.08"
     if position == "bottom":
@@ -257,8 +278,14 @@ def build_ffmpeg_command(
         filter_parts.append(f"[0:v]{','.join(seg_v_chain)}[vseg{i}]")
         concat_inputs.append(f"[vseg{i}]")
         if meta.has_audio:
+            seg_dur = max(0.05, seg.end - seg.start)
+            fade_expr = ""
+            if len(plan.segments) > 1 and seg_dur > 0.08:
+                fade_d = 0.018
+                fade_out_st = max(0.0, seg_dur - fade_d)
+                fade_expr = f",afade=t=in:st=0:d={fade_d:.3f},afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}"
             filter_parts.append(
-                f"[0:a]atrim=start={seg.start:.3f}:end={seg.end:.3f},asetpts=PTS-STARTPTS[aseg{i}]"
+                f"[0:a]atrim=start={seg.start:.3f}:end={seg.end:.3f},asetpts=PTS-STARTPTS{fade_expr}[aseg{i}]"
             )
             concat_inputs.append(f"[aseg{i}]")
 

@@ -72,7 +72,15 @@ class CutSegment(BaseModel):
         default=1.0,
         ge=1.0,
         le=1.25,
-        description="Zoom específico deste trecho para hard cuts dinâmicos (ex: 1.05 a 1.10).",
+        description="Zoom específico deste trecho para hard cuts dinâmicos (ex: 1.05 a 1.15).",
+    )
+    camera_motion: Literal["none", "snap_zoom", "slow_push_in"] = Field(
+        default="none",
+        description=(
+            "Movimento de câmera dinâmico aplicado ao segmento: "
+            "none (estático), snap_zoom (alternância brusca 1.0 <-> 1.15 com easing bezier no corte), "
+            "slow_push_in (zoom contínuo suave 1.0 -> 1.05 durante a fala/tomada de setup)."
+        ),
     )
 
 
@@ -200,6 +208,14 @@ class TextOverlayCue(BaseModel):
         default="blue",
         description="Cor de destaque da paleta do canal: blue, pink, orange, purple, white ou yellow.",
     )
+    anchor_text: str | None = Field(
+        default=None,
+        max_length=80,
+        description=(
+            "Trecho exato (1 a 4 palavras) da transcrição falada no instante em que o texto deve aparecer, "
+            "para sincronização ao milissegundo com a legenda colorida (em impact_word, usa o próprio text se omitido)."
+        ),
+    )
 
 
 class IntroCardConfig(BaseModel):
@@ -258,7 +274,7 @@ class AudioAssetCue(BaseModel):
 
 
 class VisualAssetCue(BaseModel):
-    """Inserção de overlay (vídeo/animação) ou imagem na timeline PÓS-CORTE."""
+    """Inserção de overlay flutuante (PiP, meme, vídeo/animação) ou imagem na timeline PÓS-CORTE."""
 
     asset_id: str = Field(description="ID exato do insumo presente no catálogo de assets.")
     kind: Literal["overlay", "image"] = Field(default="overlay")
@@ -270,9 +286,21 @@ class VisualAssetCue(BaseModel):
         gt=0.0,
         description="Instante em segundos na timeline PÓS-CORTE onde o visual desaparece.",
     )
-    position: Literal["fullscreen", "center", "top", "bottom"] = Field(
+    position: Literal[
+        "fullscreen",
+        "center",
+        "top",
+        "bottom",
+        "pip_top_right",
+        "pip_top_left",
+        "pip_bottom_right",
+        "pip_bottom_left",
+    ] = Field(
         default="center",
-        description="Posicionamento do overlay/imagem na tela.",
+        description=(
+            "Posicionamento do overlay/imagem na tela: fullscreen, center, top, bottom "
+            "ou cantos Picture-in-Picture (pip_top_right, pip_top_left, pip_bottom_right, pip_bottom_left)."
+        ),
     )
     scale_ratio: float = Field(
         default=0.45,
@@ -284,6 +312,91 @@ class VisualAssetCue(BaseModel):
     chroma_key: str | None = Field(
         default=None,
         description="Cor hex opcional para remover fundo (ex: '0x00FF00' para verde ou '0x000000' para preto).",
+    )
+    border_style: Literal["none", "white_rounded", "glass"] = Field(
+        default="white_rounded",
+        description=(
+            "Moldura do overlay flutuante (quando position != fullscreen): "
+            "white_rounded (cantos arredondados rounded-xl + borda branca 2px), glass ou none."
+        ),
+    )
+    animate_pop: bool = Field(
+        default=True,
+        description="Se true, entra com animação pop suave via spring (scale 0 -> 1).",
+    )
+    anchor_text: str | None = Field(
+        default=None,
+        max_length=80,
+        description=(
+            "Trecho exato (1 a 4 palavras) da transcrição falada no instante em que o PiP/meme deve entrar, "
+            "para sincronização exata com a legenda colorida."
+        ),
+    )
+
+
+class CameraEffectCue(BaseModel):
+    """Efeito de câmera pontual na timeline PÓS-CORTE (Snap Zoom / Slow Push-in) sem precisar cortar o vídeo."""
+
+    kind: Literal["snap_zoom", "slow_push_in"] = Field(
+        description=(
+            "Tipo de movimento de câmera: "
+            "snap_zoom (punch-in brusco scale 1.0 -> 1.15 -> 1.0 via bezier) ou "
+            "slow_push_in (zoom contínuo suave 1.0 -> 1.05 durante falas ou setups)."
+        )
+    )
+    start: float = Field(ge=0.0, description="Início em segundos na timeline PÓS-CORTE.")
+    end: float = Field(gt=0.0, description="Fim em segundos na timeline PÓS-CORTE.")
+    target_scale: float | None = Field(
+        default=None,
+        ge=1.02,
+        le=1.3,
+        description="Escala alvo opcional (padrão: 1.15 para snap_zoom, 1.05 para slow_push_in).",
+    )
+    anchor_text: str | None = Field(
+        default=None,
+        max_length=80,
+        description=(
+            "Trecho exato (1 a 4 palavras) da transcrição falada no instante em que o efeito de câmera deve disparar."
+        ),
+    )
+
+
+class RetroWindowCue(BaseModel):
+    """Caixa de diálogo retrô estilo Windows 95/98, macOS clássico ou CLI com digitação frame a frame."""
+
+    style: Literal["win95", "macos_classic", "retro_cli"] = Field(
+        default="win95",
+        description="Estilo visual da janela retrô: win95 (Windows 95/98), macos_classic (Mac OS clássico) ou retro_cli (terminal retrô).",
+    )
+    title: str = Field(
+        default="system_alert.exe",
+        min_length=1,
+        max_length=48,
+        description="Título exibido na barra superior da janela (ex: 'erro_critico.exe', 'System Notice', 'dev@setup').",
+    )
+    text: str = Field(
+        min_length=1,
+        max_length=160,
+        description="Mensagem digitada caractere por caractere (slice frame a frame) dentro da janela.",
+    )
+    start: float = Field(ge=0.0, description="Início em segundos na timeline PÓS-CORTE.")
+    end: float = Field(gt=0.0, description="Fim em segundos na timeline PÓS-CORTE.")
+    position: Literal["top", "top_left", "top_right", "center", "bottom_left", "bottom_right"] = Field(
+        default="top_right",
+        description="Posição da janela na tela (evite cobrir legendas no rodapé central).",
+    )
+    icon: Literal["info", "warning", "error", "terminal", "none"] = Field(
+        default="info",
+        description="Ícone exibido ao lado da mensagem retrô.",
+    )
+    accent_color: AccentColor = Field(default="blue")
+    scale: float = Field(default=1.0, ge=0.5, le=1.6)
+    anchor_text: str | None = Field(
+        default=None,
+        max_length=80,
+        description=(
+            "Trecho exato (1 a 4 palavras) da transcrição falada no instante em que a janela retrô deve aparecer."
+        ),
     )
 
 
@@ -344,6 +457,14 @@ class EditPlan(BaseModel):
     )
     text_overlays: list[TextOverlayCue] = Field(default_factory=list)
     motion_cues: list[MotionGraphicCue] = Field(default_factory=list)
+    camera_cues: list[CameraEffectCue] = Field(
+        default_factory=list,
+        description="Efeitos pontuais de câmera (snap_zoom / slow_push_in) na timeline pós-corte.",
+    )
+    retro_windows: list[RetroWindowCue] = Field(
+        default_factory=list,
+        description="Janelas retrô flutuantes (Windows 95/98, macOS clássico ou CLI) com digitação frame a frame.",
+    )
     audio_cues: list[AudioAssetCue] = Field(default_factory=list)
     visual_cues: list[VisualAssetCue] = Field(default_factory=list)
 
@@ -370,6 +491,7 @@ class EditPlan(BaseModel):
                         end=end,
                         reason=cleaned[-1].reason or seg.reason,
                         zoom=cleaned[-1].zoom,
+                        camera_motion=cleaned[-1].camera_motion,
                     )
                 continue
             cleaned.append(
@@ -378,6 +500,7 @@ class EditPlan(BaseModel):
                     end=round(end, 3),
                     reason=seg.reason,
                     zoom=round(min(max(seg.zoom, 1.0), 1.25), 3),
+                    camera_motion=seg.camera_motion,
                 )
             )
 
@@ -433,6 +556,41 @@ class EditPlan(BaseModel):
                 )
             )
 
+        camera_cues: list[CameraEffectCue] = []
+        for cc in self.camera_cues:
+            start = max(0.0, min(cc.start, edited_duration))
+            end = max(0.0, min(cc.end, edited_duration))
+            if end - start < 0.2:
+                continue
+            default_scale = 1.15 if cc.kind == "snap_zoom" else 1.05
+            target_scale = cc.target_scale if cc.target_scale is not None else default_scale
+            camera_cues.append(
+                cc.model_copy(
+                    update={
+                        "start": round(start, 3),
+                        "end": round(end, 3),
+                        "target_scale": round(min(max(target_scale, 1.02), 1.3), 3),
+                    }
+                )
+            )
+
+        retro_windows: list[RetroWindowCue] = []
+        for rw in self.retro_windows:
+            start = max(0.0, min(rw.start, edited_duration))
+            end = max(0.0, min(rw.end, edited_duration))
+            if end - start < 0.3 or not rw.text.strip():
+                continue
+            retro_windows.append(
+                rw.model_copy(
+                    update={
+                        "start": round(start, 3),
+                        "end": round(end, 3),
+                        "title": rw.title.strip() or "system_alert.exe",
+                        "text": rw.text.strip(),
+                    }
+                )
+            )
+
         subtitles = self.subtitles
         if subtitles.style == "none":
             subtitles = subtitles.model_copy(update={"enabled": False})
@@ -444,6 +602,8 @@ class EditPlan(BaseModel):
                 "framing": self.framing.model_copy(update={"zoom": round(self.framing.zoom, 3)}),
                 "text_overlays": text_overlays,
                 "motion_cues": motion_cues,
+                "camera_cues": camera_cues,
+                "retro_windows": retro_windows,
                 "audio_cues": audio_cues,
                 "visual_cues": visual_cues,
             }

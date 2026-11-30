@@ -111,13 +111,23 @@ class Transcriber:
         return audio
 
     def _run_video_transcription(self, model: Any, audio_array: np.ndarray) -> Transcript:
-        raw_segments, info = model.transcribe(
-            audio_array,
-            language=self.settings.whisper_language,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 400},
-            word_timestamps=True,
-        )
+        lang = self.settings.whisper_language
+        transcribe_kwargs: dict[str, Any] = {
+            "language": lang,
+            "vad_filter": True,
+            "vad_parameters": {
+                "min_silence_duration_ms": 300,
+                "speech_pad_ms": 200,
+            },
+            "word_timestamps": True,
+        }
+        # Preserva disfluências/hesitações ("ééé", "ããã", "hum") na transcrição para o AI Director poder cortá-las
+        if lang == "pt":
+            transcribe_kwargs["initial_prompt"] = "Transcrição literal mantendo hesitações como ééé, ããã, hum, ah, eh."
+        elif lang == "en":
+            transcribe_kwargs["initial_prompt"] = "Verbatim transcript keeping filler sounds like uh, um, erm, ah, hmm."
+
+        raw_segments, info = model.transcribe(audio_array, **transcribe_kwargs)
 
         segments: list[TranscriptSegment] = []
         text_parts: list[str] = []

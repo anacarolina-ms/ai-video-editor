@@ -12,16 +12,21 @@ import pytest
 from assets_manager import AssetsManager
 from config import Settings
 from models import (
+    AssetItem,
+    CameraEffectCue,
     CutSegment,
     EditPlan,
     FramingConfig,
     IntroCardConfig,
     MotionGraphicCue,
+    RetroWindowCue,
     SubtitleConfig,
     SubtitleReplacement,
+    TextOverlayCue,
     Transcript,
     TranscriptSegment,
     VideoMetadata,
+    VisualAssetCue,
     WordTimestamp,
 )
 from renderers.base import BaseVideoRenderer, ProgressCallback, RenderRequest, RenderResult
@@ -286,3 +291,191 @@ def test_font_inspector_reads_os2_weights_and_styles(tmp_path: Path) -> None:
         "VT323": [400],
     }
     assert len(fonts) == 4
+
+
+def test_build_remotion_props_maps_viral_effects(tmp_path: Path) -> None:
+    settings = _dummy_settings(tmp_path)
+    settings.ensure_directories()
+    video_file = tmp_path / "raw.mp4"
+    video_file.write_bytes(b"fake-video")
+
+    overlays_dir = settings.assets_dir / "04_Overlays"
+    overlays_dir.mkdir(parents=True, exist_ok=True)
+    meme_file = overlays_dir / "meme_cat.png"
+    meme_file.write_bytes(b"fake-png")
+
+    assets_manager = AssetsManager(settings)
+    meme_id = "image_meme_cat"
+    assets_manager._save_catalog(
+        [
+            AssetItem(
+                asset_id=meme_id,
+                name="meme_cat",
+                category="image",
+                local_path=str(meme_file),
+                folder_name="04_Overlays",
+            )
+        ]
+    )
+
+    plan = EditPlan(
+        summary_pt="Teste efeitos virais",
+        segments=[
+            CutSegment(start=0.0, end=2.0, camera_motion="snap_zoom"),
+            CutSegment(start=2.0, end=4.0, camera_motion="snap_zoom"),
+            CutSegment(start=4.0, end=7.0, camera_motion="slow_push_in"),
+        ],
+        camera_cues=[
+            CameraEffectCue(kind="snap_zoom", start=0.5, end=1.5, target_scale=1.15),
+        ],
+        visual_cues=[
+            VisualAssetCue(
+                asset_id=meme_id,
+                kind="image",
+                start=1.0,
+                end=3.0,
+                position="pip_top_right",
+                scale_ratio=0.3,
+                border_style="white_rounded",
+                animate_pop=True,
+            ),
+        ],
+        retro_windows=[
+            RetroWindowCue(
+                style="win95",
+                title="alerta.exe",
+                text="Modo viral ativado!",
+                start=2.0,
+                end=5.0,
+                position="top_left",
+                icon="warning",
+                accent_color="pink",
+            )
+        ],
+    )
+    request = RenderRequest(
+        project_id="proj-viral",
+        input_video=video_file,
+        output_video=tmp_path / "out.mp4",
+        metadata=VideoMetadata(width=1920, height=1080, duration=7.0, fps=30.0),
+        plan=plan,
+        words=[],
+        quality="preview_720p",
+    )
+
+    class _StubServer:
+        def register(self, path: Path) -> str:
+            return f"http://127.0.0.1:9999/{path.name}"
+
+    props = build_remotion_props(
+        request=request,
+        server=_StubServer(),  # type: ignore[arg-type]
+        settings=settings,
+        assets_manager=assets_manager,
+    )
+
+    # Snap zoom alternates 1.0 -> 1.15 -> 1.0; slow push-in pushes 1.0 -> 1.05
+    assert props["segments"][0]["cameraMotion"] == "snap_zoom"
+    assert props["segments"][0]["zoomFrom"] == 1.0
+    assert props["segments"][0]["zoomTo"] == 1.15
+    assert props["segments"][1]["zoomFrom"] == 1.15
+    assert props["segments"][1]["zoomTo"] == 1.0
+    assert props["segments"][2]["cameraMotion"] == "slow_push_in"
+    assert props["segments"][2]["zoomFrom"] == 1.0
+    assert props["segments"][2]["zoomTo"] == 1.05
+
+    assert len(props["cameraCues"]) == 1
+    assert props["cameraCues"][0]["kind"] == "snap_zoom"
+    assert props["cameraCues"][0]["targetScale"] == 1.15
+
+    assert len(props["visualCues"]) == 1
+    assert props["visualCues"][0]["mode"] == "pip_top_right"
+    assert props["visualCues"][0]["borderStyle"] == "white_rounded"
+    assert props["visualCues"][0]["animatePop"] is True
+
+    assert len(props["retroWindows"]) == 1
+    assert props["retroWindows"][0]["style"] == "win95"
+    assert props["retroWindows"][0]["title"] == "alerta.exe"
+    assert props["retroWindows"][0]["text"] == "Modo viral ativado!"
+    assert props["retroWindows"][0]["icon"] == "warning"
+
+
+def test_build_remotion_props_aligns_impact_and_pip_without_double_remap(tmp_path: Path) -> None:
+    """Regressão: com jump cuts, impact_word e PiP devem casar exatamente com words[] da legenda."""
+    settings = _dummy_settings(tmp_path)
+    settings.ensure_directories()
+    video_file = tmp_path / "raw.mp4"
+    video_file.write_bytes(b"fake-video")
+
+    meme_file = settings.assets_dir / "meme.png"
+    meme_file.write_bytes(b"fake-png")
+    assets_manager = AssetsManager(settings)
+    assets_manager._save_catalog(
+        [
+            AssetItem(
+                asset_id="image_meme",
+                name="meme",
+                category="image",
+                local_path=str(meme_file),
+            )
+        ]
+    )
+
+    # Gap de 6s entre 2.0s e 8.0s removido pelo jump cut
+    words = [
+        WordTimestamp(word="Começo", start=0.5, end=1.0),
+        WordTimestamp(word="incrível", start=8.6, end=9.2),
+        WordTimestamp(word="mesmo", start=9.2, end=9.6),
+    ]
+    plan = EditPlan(
+        summary_pt="Teste regressão double remap",
+        segments=[
+            CutSegment(start=0.0, end=2.0),   # edited: 0.0 -> 2.0
+            CutSegment(start=8.0, end=10.5),  # edited: 2.0 -> 4.5 (shift -6.0s)
+        ],
+        text_overlays=[
+            TextOverlayCue(
+                text="INCRÍVEL",
+                kind="impact_word",
+                start=1.0,
+                end=2.0,
+                accent_color="pink",
+            )
+        ],
+        visual_cues=[
+            VisualAssetCue(
+                asset_id="image_meme",
+                kind="image",
+                start=1.0,
+                end=2.5,
+                position="pip_top_right",
+                anchor_text="incrível",
+            )
+        ],
+    )
+    request = RenderRequest(
+        project_id="proj-sync",
+        input_video=video_file,
+        output_video=tmp_path / "out.mp4",
+        metadata=VideoMetadata(width=1920, height=1080, duration=11.0, fps=30.0),
+        plan=plan,
+        words=words,
+        quality="preview_720p",
+    )
+
+    class _StubServer:
+        def register(self, path: Path) -> str:
+            return f"http://127.0.0.1:9999/{path.name}"
+
+    props = build_remotion_props(
+        request=request,
+        server=_StubServer(),  # type: ignore[arg-type]
+        settings=settings,
+        assets_manager=assets_manager,
+    )
+
+    # Na legenda colorida, "incrível" começa em 8.6 - 6.0 = 2.6s (2600ms)
+    caption_word = next(w for w in props["words"] if w["text"] == "incrível")
+    assert caption_word["startMs"] == 2600
+    assert props["textOverlays"][0]["startSec"] == 2.6
+    assert props["visualCues"][0]["startSec"] == 2.6

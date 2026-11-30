@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from assets_manager import AssetsManager
 from config import Settings
+from core.audio_cut_refiner import is_hesitation_word
 from models import EditPlan, Transcript, VideoMetadata
 
 logger = logging.getLogger(__name__)
@@ -98,9 +99,12 @@ Sua tarefa é gerar um plano de edição JSON determinístico (EditPlan) que ser
 REGRAS CRÍTICAS:
 1. `segments` define os intervalos [start, end] do VÍDEO ORIGINAL (em segundos) que serão MANTIDOS na edição.
    - Os intervalos devem estar em ordem crescente, sem sobreposição e dentro de [0, duração_total].
-   - Para "Jump Cut" / remover pausas/silêncios: corte lacunas de silêncio longas (> 0.6s) e remova erros de fala/repetições evidentes na transcrição, deixando ~0.08s a 0.12s de respiro natural nas bordas das falas.
-   - Cada segmento pode ter `zoom` individual (ex: 1.05 a 1.10) para hard cuts dinâmicos, ou ative `framing.alternate_cut_zoom=true` para alternar 100%/107% automaticamente entre cortes.
-   - Se o usuário NÃO pedir cortes, mantenha o vídeo inteiro em um único segmento [0, duração_total].
+   - Para "Jump Cut" / remover pausas/silêncios/hesitações: corte lacunas marcadas como `[SILÊNCIO: ...]`, `[PAUSA: ...]` (> 0.5s) e remova trechos marcados como `[HESITAÇÃO: ...]` ("ééé", "ããã", "hum") e erros de fala/repetições evidentes na transcrição, deixando ~0.08s a 0.12s de respiro natural nas bordas das falas (nunca corte no meio de uma palavra).
+   - Cada segmento pode ter `zoom` individual (ex: 1.05 a 1.15) e `camera_motion`:
+     * `"snap_zoom"`: alternância brusca estilo viral entre `scale(1)` e `scale(1.15)` com curva bezier rápida no corte (ideal para punchlines, reações e jump cuts enérgicos).
+     * `"slow_push_in"`: zoom contínuo suave (`scale: 1.0 -> 1.05`) durante falas envolventes, storytelling e tomadas de setup.
+     * `"none"`: câmera estática (ou use `framing.alternate_cut_zoom=true` para alternar 100%/107% automaticamente entre cortes).
+   - Se o usuário NÃO pedir cortes, mantenha o vídeo inteiro em um único segmento [0, duração_total] e use `camera_cues` para aplicar `snap_zoom` ou `slow_push_in` em momentos específicos da timeline!
 2. `subtitles`:
    - `minimal_bottom`: 16:9 YouTube — Sentence case, pequena e discreta no terço inferior, branca com sombra suave (~35%) usando `Inter` ou `Montserrat`.
    - `reels_yellow` / `reels_white`: 9:16 Shorts/Reels — bold centralizada no terço inferior, 3 a 5 palavras por frame (`Montserrat`).
@@ -120,20 +124,31 @@ REGRAS CRÍTICAS:
    - Use `position` (`top`, `top_left`, `top_right`, `center`, `bottom`) evitando sobrepor legendas no rodapé (prefira `top`, `top_left` ou `top_right`).
    - Para doodles desenhados à mão (`doodle_arrow_curved`, `doodle_circle_highlight`, `doodle_underline`, `doodle_sparkles`), stickers pixel art animados (`sticker_pixel_heart`, `sticker_pixel_coffee`, `sticker_pixel_star`) e telas de timeskip animadas (`timeskip_terminal`, `timeskip_rpg`), use **`motion_cues`** (gráficos vetoriais animados nativos do Remotion — não dependem de PNG).
    - Para destacar palavras ou frases de impacto faladas no vídeo (ex: termos técnicos, conquistas, palavras-chave), use `kind="impact_word"` em fonte grande (`'VT323'`, `'Press Start 2P'` ou `'Montserrat'`), `outline=false`, cor sólida da paleta (`blue`, `pink`, `orange`, `purple` ou `white`), sincronizado no instante exato em que a palavra é falada, E adicione um SFX curto (`sfx_8bit_menu_blip`, `sfx_8bit_gameboy_confirm`, `sfx_8bit_coin_chime` ou clique de teclado/mouse) em `audio_cues` no MESMO `start` timestamp!
-   - Em rodadas de ajuste, NÃO remova `visual_cues`, `motion_cues` ou `audio_cues` do plano anterior a menos que o usuário peça explicitamente para removê-los.
+   - Em rodadas de ajuste, NÃO remova `visual_cues`, `motion_cues`, `camera_cues`, `retro_windows` ou `audio_cues` do plano anterior a menos que o usuário peça explicitamente para removê-los.
    - `intro_card`: para vídeos em formato **YouTube 16:9**, ative `intro_card.enabled=true` com um título/resumo curto de 3 a 7 palavras sem `>` no início (ex: `"engenharia mecatrônica & docência"`), escolhendo `style` (`terminal_dark`, `terminal_light`, `rpg_cream` ou `rpg_night`) e `sound_style` (`keyboard` para terminal ou `rpg_blip` para RPG). Para Shorts 9:16, deixe `intro_card.enabled=false` (a menos que o usuário peça).
 4. `color_grade` e `audio_polish`:
    - Quando o usuário pedir estética *clean lo-fi*, *faded blacks* ou *grão 35mm*, ative `color_grade.preset="clean_lofi"` e/ou `color_grade.film_grain_35mm=true`.
    - Quando pedir tratamento de voz / voz quente / volume linear, ative `audio_polish.warm_voice_eq=true` e `audio_polish.smooth_compressor=true`.
 5. `framing`:
    - `original`, `16:9` (YouTube) ou `9:16` (Reels/TikTok com `crop_mode`: `center`, `left` ou `right`).
-6. Insumos (`audio_cues` e `visual_cues` — memes, GIFs de reação e B-roll):
+6. Insumos (`audio_cues`, `visual_cues`, `camera_cues` e `retro_windows` — efeitos virais reutilizáveis):
    - Use APENAS `asset_id` que existam literalmente no CATÁLOGO DE INSUMOS fornecido. Nunca invente IDs.
-   - Reserve `visual_cues` para **memes (PNG/GIF), GIFs de reação e B-roll** do catálogo, escolhendo pelo nome descritivo que faça sentido humorístico ou narrativo com o que está sendo falado naquele momento.
-   - Os timestamps (`start`, `end`) de `audio_cues`, `visual_cues`, `motion_cues` e `text_overlays` são relativos à TIMELINE PÓS-CORTE.
+   - **SINCRONIZAÇÃO EXATA COM A FALA (`anchor_text` OBRIGATÓRIO)**:
+     * Para **todo** `visual_cues` (PiP/memes), `text_overlays` (`impact_word`), `retro_windows` e `camera_cues` que deva entrar em um momento específico da fala, SEMPRE preencha `anchor_text` com **1 a 4 palavras consecutivas EXATAS** da transcrição falada naquele instante (ex: `anchor_text="deu um erro"` ou `anchor_text="mecatrônica"`). O motor usa esse `anchor_text` para travar a entrada no milissegundo exato da legenda colorida (e sincronizar o SFX pareado)!
+   - **Overlays Flutuantes (Picture-in-Picture & Memes)** via `visual_cues`:
+     * Reserve `visual_cues` para **memes (PNG/GIF), GIFs de reação, prints e B-roll** do catálogo, escolhendo pelo nome descritivo que faça sentido humorístico ou narrativo com o que está sendo falado.
+     * Use `position` nos cantos Picture-in-Picture (`pip_top_right`, `pip_top_left`, `pip_bottom_right`, `pip_bottom_left`) ou `center`/`top` com `border_style="white_rounded"`, `animate_pop=true` e `anchor_text` preenchido para entrar exatamente na palavra falada com pop suave (`spring` 0 -> 1), cantos arredondados e borda branca nítida (evite cobrir legendas no rodapé central).
+   - **Snap Zoom & Slow Push-in** via `camera_cues` (e/ou `segments[].camera_motion`):
+     * Use `camera_cues` com `kind="snap_zoom"` (`target_scale=1.15`) em palavras-chave, piadas ou quebras de ritmo para dar dinamismo sem precisar cortar o áudio.
+     * Use `camera_cues` com `kind="slow_push_in"` (`target_scale=1.05`) em trechos de explicação contínua, storytelling ou tomadas de setup.
+   - **Janelas Retrô (OS / CLI)** via `retro_windows`:
+     * Use para comentários irônicos, alertas técnicos, avisos de erro engraçados, dicas rápidas ou contexto estilo OS retrô sem depender de PNG externo!
+     * Escolha `style="win95"` (caixa de diálogo Windows 95/98), `style="macos_classic"` (janela clássica macOS com listras na barra de título) ou `style="retro_cli"` (terminal retrô).
+     * Preencha `title` curto (ex: `"erro_critico.exe"`, `"System Alert"`, `"bash — dev"`) e `text` conciso (digitado frame a frame), escolhendo `icon` (`info`, `warning`, `error`, `terminal`, `none`) e `position` (`top_right`, `top_left`, `top`, `center`, `bottom_left`, `bottom_right`).
+   - Os timestamps (`start`, `end`) de `audio_cues`, `visual_cues`, `motion_cues`, `camera_cues`, `retro_windows` e `text_overlays` são relativos à TIMELINE PÓS-CORTE.
    - Para BGM Lo-Fi por baixo da voz, use `volume_db` entre -24 e -19 (`fade_in=1.0`, `fade_out=1.5`).
    - Para SFX 8-bit/foley pontuais, use `volume_db` entre -12 e -5.
-   - Se o catálogo estiver vazio, deixe `audio_cues=[]` e `visual_cues=[]`.
+   - Se o catálogo estiver vazio, deixe `audio_cues=[]` e `visual_cues=[]` (mas você ainda pode usar `camera_cues`, `retro_windows`, `motion_cues` e `text_overlays` livremente!).
 7. `subtitle_replacements` (REVISÃO ORTOGRÁFICA OBRIGATÓRIA):
    - Leia toda a transcrição procurando erros fonéticos típicos do Whisper em português ou inglês técnico (ex: "megatrônica" -> "mecatrônica", "gradação" -> "graduação", "donato" -> "dom nato", "no ensalado de aula" -> "em sala de aula", "paiton" -> "Python", nomes de cidades/empresas/linguagens).
    - Liste cada correção em `subtitle_replacements` (`wrong` exatamente como aparece na transcrição, `correct` com ortografia impecável).
@@ -144,7 +159,7 @@ REGRAS CRÍTICAS:
 
 
 def _format_transcript_for_prompt(transcript: Transcript) -> str:
-    """Formata a transcrição com timestamps e destaca silêncios longos para facilitar Jump Cuts."""
+    """Formata a transcrição com timestamps, silêncios, pausas intra-frase e hesitações vocais detectadas."""
     if not transcript.segments:
         return "(Nenhuma fala detectada no áudio.)"
 
@@ -152,13 +167,52 @@ def _format_transcript_for_prompt(transcript: Transcript) -> str:
     prev_end = 0.0
     for seg in transcript.segments:
         gap = seg.start - prev_end
-        if gap >= 0.6:
+        if gap >= 0.5:
             lines.append(f"[SILÊNCIO: {prev_end:.2f}s -> {seg.start:.2f}s ({gap:.2f}s)]")
-        lines.append(f"[{seg.start:.2f}s -> {seg.end:.2f}s] {seg.text}")
+
+        # Se houver timestamps palavra-a-palavra, expõe pausas internas (>=0.35s) e hesitações ("ééé", "hum")
+        if seg.words:
+            chunk_words: list[str] = []
+            chunk_start: float | None = None
+            chunk_end: float = seg.start
+
+            def _flush_chunk() -> None:
+                nonlocal chunk_words, chunk_start
+                if chunk_words and chunk_start is not None:
+                    lines.append(f"[{chunk_start:.2f}s -> {chunk_end:.2f}s] {' '.join(chunk_words)}")
+                chunk_words = []
+                chunk_start = None
+
+            for w_idx, w in enumerate(seg.words):
+                prev_w = seg.words[w_idx - 1] if w_idx > 0 else None
+                next_w = seg.words[w_idx + 1] if w_idx + 1 < len(seg.words) else None
+
+                if prev_w is not None:
+                    inner_gap = w.start - prev_w.end
+                    if inner_gap >= 0.35:
+                        _flush_chunk()
+                        lines.append(f"[PAUSA: {prev_w.end:.2f}s -> {w.start:.2f}s ({inner_gap:.2f}s)]")
+
+                if is_hesitation_word(w, prev_w, next_w):
+                    _flush_chunk()
+                    lines.append(
+                        f"[HESITAÇÃO: {w.start:.2f}s -> {w.end:.2f}s ({w.end - w.start:.2f}s) \"{w.word.strip()}\"]"
+                    )
+                    continue
+
+                if chunk_start is None:
+                    chunk_start = w.start
+                chunk_words.append(w.word.strip())
+                chunk_end = w.end
+
+            _flush_chunk()
+        else:
+            lines.append(f"[{seg.start:.2f}s -> {seg.end:.2f}s] {seg.text}")
+
         prev_end = seg.end
 
     tail_gap = transcript.duration - prev_end
-    if tail_gap >= 0.6:
+    if tail_gap >= 0.5:
         lines.append(f"[SILÊNCIO FINAL: {prev_end:.2f}s -> {transcript.duration:.2f}s ({tail_gap:.2f}s)]")
     return "\n".join(lines)
 
