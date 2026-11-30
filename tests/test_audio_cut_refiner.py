@@ -97,3 +97,18 @@ def test_detect_hesitations_and_format_transcript_exposes_pauses_and_fillers() -
     assert "[PAUSA: 1.40s -> 1.85s" in formatted
     assert "[0.20s -> 0.70s] Eu gosto" in formatted
     assert "[1.85s -> 2.60s] de programar" in formatted
+
+
+def test_detect_hesitations_does_not_flag_portuguese_articles_um_e_a() -> None:
+    words = [
+        WordTimestamp(word="antes", start=56.00, end=56.35),
+        WordTimestamp(word="de", start=56.35, end=56.48),
+        WordTimestamp(word="começar", start=56.48, end=57.00),
+        WordTimestamp(word="um", start=57.00, end=57.15),
+        WordTimestamp(word="curso", start=57.15, end=57.60),
+        WordTimestamp(word="e", start=57.60, end=57.95),
+        WordTimestamp(word="a", start=57.95, end=58.30),
+        WordTimestamp(word="oportunidade", start=58.30, end=59.10),
+    ]
+    hesitations = detect_hesitations(words)
+    assert hesitations == []

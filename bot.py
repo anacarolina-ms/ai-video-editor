@@ -646,11 +646,16 @@ class EditorBotApp:
             if is_undo
             else f"✨ Prévia 720p pronta (v{version_number})!"
         )
+        framed_note = (
+            f" | Card={plan.framed_card.background_preset}({plan.framed_card.resolved_background_color()})"
+            if plan.framed_card.enabled
+            else ""
+        )
         caption = (
             f"{header}\n\n"
             f"📋 Resumo: {plan.summary_pt}\n"
             f"• Duração: {project.metadata.duration:.1f}s → {plan.edited_duration:.1f}s ({len(plan.segments)} corte(s))\n"
-            f"• Formato: {plan.framing.aspect_ratio} | Legenda: {plan.subtitles.style} | Motor: {engine_note}\n"
+            f"• Formato: {plan.framing.aspect_ratio}{framed_note} | Legenda: {plan.subtitles.style} | Motor: {engine_note}\n"
             f"• Visual/Áudio: Lo-Fi={plan.color_grade.preset}, Grão35mm={plan.color_grade.film_grain_35mm}, "
             f"Voz={plan.audio_polish.warm_voice_eq}, ZoomAlt={plan.framing.alternate_cut_zoom}\n"
             f"• Insumos: {len(plan.audio_cues)} áudio(s), {len(plan.visual_cues)} visual(is), "

@@ -7,36 +7,48 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { VisualCueProp } from "../types";
+import { FramedCardLayoutProp, VisualCueProp } from "../types";
+import { computeFramedCardBounds } from "./FramedVideoCard";
 
 interface FloatingOverlayProps {
   cue: VisualCueProp;
   durationFrames: number;
+  framedCard?: FramedCardLayoutProp;
 }
 
 /**
- * Floating Picture-in-Picture & Meme overlay layer.
- * Enters with a smooth spring pop (scale 0 -> 1) and crisp rounded-xl + white border styling.
+ * Floating Picture-in-Picture, Meme & Collage Sticker overlay layer.
+ * Shrink-wraps to the exact media aspect ratio so borders and shadows hug the
+ * image/GIF tightly with zero invisible padding or unintended rotation.
  */
 export const FloatingOverlay: React.FC<FloatingOverlayProps> = ({
   cue,
   durationFrames,
+  framedCard,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
 
   const isFullscreen = cue.mode === "fullscreen";
+  const isSideCollage =
+    cue.mode === "side_left_upper" ||
+    cue.mode === "side_right_upper" ||
+    cue.mode === "side_left_lower" ||
+    cue.mode === "side_right_lower";
   const animatePop = cue.animatePop !== false && !isFullscreen;
-  const borderStyle = isFullscreen ? "none" : cue.borderStyle || "white_rounded";
+  const borderStyle = isFullscreen ? "none" : cue.borderStyle || "none";
+  const isCollageSticker = borderStyle === "collage_sticker";
   const baseOpacity = cue.opacity ?? 1.0;
 
-  // Smooth spring pop-in (scale 0 -> 1)
+  // Smooth spring pop-in (scale 0 -> 1); collage stickers use snappier spring
   const popIn = animatePop
     ? spring({
         frame,
         fps,
-        config: { damping: 14, stiffness: 185, mass: 0.72 },
+        config: isCollageSticker
+          ? { damping: 12, mass: 0.5, stiffness: 100 }
+          : { damping: 14, stiffness: 185, mass: 0.72 },
       })
     : 1;
 
@@ -50,145 +62,287 @@ export const FloatingOverlay: React.FC<FloatingOverlayProps> = ({
   );
 
   const scaleAnim = animatePop ? popIn * (0.88 + 0.12 * exitProgress) : 1;
-  const opacityAnim = baseOpacity * (animatePop ? Math.min(1, popIn * 1.4) : 1) * exitProgress;
+  const opacityAnim =
+    baseOpacity * (animatePop ? Math.min(1, popIn * 1.4) : 1) * exitProgress;
   const floatY = !isFullscreen ? Math.sin(frame / 16) * 3 : 0;
 
-  const mediaStyle: React.CSSProperties = {
-    width: "100%",
-    height: "100%",
-    objectFit: isFullscreen || borderStyle !== "none" ? "cover" : "contain",
-    display: "block",
-  };
+  if (isFullscreen) {
+    return (
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          pointerEvents: "none",
+          opacity: opacityAnim,
+        }}
+      >
+        {cue.kind === "video" ? (
+          <OffthreadVideo
+            src={cue.url}
+            muted
+            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+          />
+        ) : (
+          <Img
+            src={cue.url}
+            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+          />
+        )}
+      </div>
+    );
+  }
 
-  const marginX = isVertical ? 40 : 56;
-  const marginTop = isVertical ? 120 : 52;
-  const marginBottom = isVertical ? 320 : 120;
+  const marginX = isVertical ? 32 : 48;
+  const marginTop = isVertical ? 96 : 48;
+  const marginBottom = isVertical ? 260 : 100;
 
-  let containerStyle: React.CSSProperties = {
+  let maxBoxW = Math.round(width * Math.min(0.45, Math.max(0.22, cue.scale || 0.38)));
+  let maxBoxH = Math.round(maxBoxW * 0.95);
+  let anchorStyle: React.CSSProperties = {
     position: "absolute",
     inset: 0,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
     pointerEvents: "none",
-    opacity: opacityAnim,
   };
 
   if (cue.mode === "pip_top_right") {
-    const boxW = Math.round(width * Math.min(0.44, Math.max(0.2, cue.scale || 0.3)));
-    containerStyle = {
+    anchorStyle = {
       position: "absolute",
       top: marginTop,
       right: marginX,
-      width: boxW,
-      height: Math.round(boxW * 0.75),
+      display: "flex",
+      alignItems: "flex-start",
+      justifyContent: "flex-end",
       pointerEvents: "none",
     };
   } else if (cue.mode === "pip_top_left") {
-    const boxW = Math.round(width * Math.min(0.44, Math.max(0.2, cue.scale || 0.3)));
-    containerStyle = {
+    anchorStyle = {
       position: "absolute",
       top: marginTop,
       left: marginX,
-      width: boxW,
-      height: Math.round(boxW * 0.75),
+      display: "flex",
+      alignItems: "flex-start",
+      justifyContent: "flex-start",
       pointerEvents: "none",
     };
   } else if (cue.mode === "pip_bottom_right") {
-    const boxW = Math.round(width * Math.min(0.44, Math.max(0.2, cue.scale || 0.3)));
-    containerStyle = {
+    anchorStyle = {
       position: "absolute",
       bottom: marginBottom,
       right: marginX,
-      width: boxW,
-      height: Math.round(boxW * 0.75),
+      display: "flex",
+      alignItems: "flex-end",
+      justifyContent: "flex-end",
       pointerEvents: "none",
     };
   } else if (cue.mode === "pip_bottom_left") {
-    const boxW = Math.round(width * Math.min(0.44, Math.max(0.2, cue.scale || 0.3)));
-    containerStyle = {
+    anchorStyle = {
       position: "absolute",
       bottom: marginBottom,
       left: marginX,
-      width: boxW,
-      height: Math.round(boxW * 0.75),
+      display: "flex",
+      alignItems: "flex-end",
+      justifyContent: "flex-start",
       pointerEvents: "none",
     };
-  } else if (cue.mode === "top_overlay") {
-    const boxW = Math.round(width * Math.min(0.68, Math.max(0.24, cue.scale || 0.38)));
-    containerStyle = {
+  } else if (cue.mode === "side_left_upper") {
+    maxBoxW = Math.round(width * Math.min(0.44, Math.max(0.2, cue.scale || 0.34)));
+    maxBoxH = maxBoxW;
+    anchorStyle = {
       position: "absolute",
-      left: Math.round((width - boxW) / 2),
+      top: Math.round(height * (isVertical ? 0.19 : 0.12)),
+      left: isVertical ? 28 : 48,
+      display: "flex",
+      alignItems: "flex-start",
+      justifyContent: "flex-start",
+      pointerEvents: "none",
+    };
+  } else if (cue.mode === "side_right_upper") {
+    maxBoxW = Math.round(width * Math.min(0.44, Math.max(0.2, cue.scale || 0.34)));
+    maxBoxH = maxBoxW;
+    anchorStyle = {
+      position: "absolute",
+      top: Math.round(height * (isVertical ? 0.19 : 0.12)),
+      right: isVertical ? 28 : 48,
+      display: "flex",
+      alignItems: "flex-start",
+      justifyContent: "flex-end",
+      pointerEvents: "none",
+    };
+  } else if (cue.mode === "side_left_lower") {
+    maxBoxW = Math.round(width * Math.min(0.44, Math.max(0.2, cue.scale || 0.34)));
+    maxBoxH = maxBoxW;
+    anchorStyle = {
+      position: "absolute",
+      bottom: Math.round(height * (isVertical ? 0.17 : 0.12)),
+      left: isVertical ? 28 : 48,
+      display: "flex",
+      alignItems: "flex-end",
+      justifyContent: "flex-start",
+      pointerEvents: "none",
+    };
+  } else if (cue.mode === "side_right_lower") {
+    maxBoxW = Math.round(width * Math.min(0.44, Math.max(0.2, cue.scale || 0.34)));
+    maxBoxH = maxBoxW;
+    anchorStyle = {
+      position: "absolute",
+      bottom: Math.round(height * (isVertical ? 0.17 : 0.12)),
+      right: isVertical ? 28 : 48,
+      display: "flex",
+      alignItems: "flex-end",
+      justifyContent: "flex-end",
+      pointerEvents: "none",
+    };
+  } else if (cue.mode === "above_video") {
+    const gap = isVertical ? 32 : 20;
+    maxBoxW = Math.round(width * Math.min(0.76, Math.max(0.3, cue.scale || 0.56)));
+    if (framedCard?.enabled) {
+      const { cardTop } = computeFramedCardBounds(framedCard, width, height);
+      maxBoxH = Math.max(160, cardTop - gap - 44);
+      anchorStyle = {
+        position: "absolute",
+        left: 0,
+        right: 0,
+        bottom: height - cardTop + gap,
+        display: "flex",
+        alignItems: "flex-end",
+        justifyContent: "center",
+        pointerEvents: "none",
+      };
+    } else {
+      maxBoxH = Math.round(height * 0.28);
+      anchorStyle = {
+        position: "absolute",
+        left: 0,
+        right: 0,
+        top: marginTop,
+        display: "flex",
+        justifyContent: "center",
+        pointerEvents: "none",
+      };
+    }
+  } else if (cue.mode === "below_video") {
+    const gap = isVertical ? 32 : 20;
+    maxBoxW = Math.round(width * Math.min(0.76, Math.max(0.3, cue.scale || 0.56)));
+    if (framedCard?.enabled) {
+      const { cardBottom } = computeFramedCardBounds(framedCard, width, height);
+      maxBoxH = Math.max(160, height - cardBottom - gap - 44);
+      anchorStyle = {
+        position: "absolute",
+        left: 0,
+        right: 0,
+        top: cardBottom + gap,
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "center",
+        pointerEvents: "none",
+      };
+    } else {
+      maxBoxH = Math.round(height * 0.28);
+      anchorStyle = {
+        position: "absolute",
+        left: 0,
+        right: 0,
+        bottom: marginBottom,
+        display: "flex",
+        justifyContent: "center",
+        pointerEvents: "none",
+      };
+    }
+  } else if (cue.mode === "top_overlay") {
+    maxBoxW = Math.round(width * Math.min(0.68, Math.max(0.24, cue.scale || 0.38)));
+    maxBoxH = Math.round(maxBoxW * 0.72);
+    anchorStyle = {
+      position: "absolute",
+      left: 0,
+      right: 0,
       top: marginTop,
-      width: boxW,
-      height: Math.round(boxW * 0.68),
+      display: "flex",
+      justifyContent: "center",
       pointerEvents: "none",
     };
   } else if (cue.mode === "bottom_overlay") {
-    const boxW = Math.round(width * Math.min(0.68, Math.max(0.24, cue.scale || 0.38)));
-    containerStyle = {
+    maxBoxW = Math.round(width * Math.min(0.68, Math.max(0.24, cue.scale || 0.38)));
+    maxBoxH = Math.round(maxBoxW * 0.72);
+    anchorStyle = {
       position: "absolute",
-      left: Math.round((width - boxW) / 2),
+      left: 0,
+      right: 0,
       bottom: marginBottom,
-      width: boxW,
-      height: Math.round(boxW * 0.68),
+      display: "flex",
+      justifyContent: "center",
       pointerEvents: "none",
     };
   } else if (cue.mode === "center_overlay") {
-    const boxW = Math.round(width * Math.min(0.66, Math.max(0.22, cue.scale || 0.38)));
-    containerStyle = {
+    maxBoxW = Math.round(width * Math.min(0.66, Math.max(0.22, cue.scale || 0.38)));
+    maxBoxH = Math.round(height * 0.38);
+    anchorStyle = {
       position: "absolute",
-      left: Math.round((width - boxW) / 2),
+      left: 0,
+      right: 0,
       top: Math.round(height * (isVertical ? 0.2 : 0.16)),
-      width: boxW,
-      height: Math.round(height * 0.38),
+      display: "flex",
+      justifyContent: "center",
       pointerEvents: "none",
     };
   }
 
+  // Shrink-to-fit wrapper: matches the exact rendered dimensions of the image/video
   let frameStyle: React.CSSProperties = {
-    width: "100%",
-    height: "100%",
-    overflow: "hidden",
+    display: "inline-flex",
+    width: "fit-content",
+    height: "fit-content",
+    maxWidth: maxBoxW,
+    maxHeight: maxBoxH,
     opacity: opacityAnim,
     transform: `translateY(${floatY.toFixed(2)}px) scale(${scaleAnim.toFixed(4)})`,
     transformOrigin: "center center",
   };
 
+  const mediaStyle: React.CSSProperties = {
+    display: "block",
+    width: "auto",
+    height: "auto",
+    maxWidth: maxBoxW,
+    maxHeight: maxBoxH,
+    objectFit: "contain",
+  };
+
   if (borderStyle === "white_rounded") {
     frameStyle = {
       ...frameStyle,
-      borderRadius: 14, // rounded-xl
-      border: "2px solid rgba(255, 255, 255, 0.96)", // border-2 border-white
-      boxShadow: "0 18px 44px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(0, 0, 0, 0.12)",
-      backgroundColor: "rgba(15, 23, 42, 0.35)",
+      overflow: "hidden",
+      borderRadius: 14,
+      border: "2px solid rgba(255, 255, 255, 0.96)",
+      boxShadow: "0 14px 36px rgba(0, 0, 0, 0.42)",
     };
   } else if (borderStyle === "glass") {
     frameStyle = {
       ...frameStyle,
+      overflow: "hidden",
       borderRadius: 16,
       border: "2px solid rgba(255, 255, 255, 0.38)",
-      boxShadow: "0 18px 44px rgba(0, 0, 0, 0.42)",
+      boxShadow: "0 14px 36px rgba(0, 0, 0, 0.38)",
       backdropFilter: "blur(10px)",
       WebkitBackdropFilter: "blur(10px)",
-      backgroundColor: "rgba(15, 23, 42, 0.45)",
+    };
+  } else if (borderStyle === "collage_sticker") {
+    // drop-shadow follows the exact visible pixels/alpha of the media (sharp corners, zero invisible box)
+    frameStyle = {
+      ...frameStyle,
+      filter: "drop-shadow(0 10px 20px rgba(0, 0, 0, 0.28))",
+    };
+  } else if (borderStyle === "none") {
+    frameStyle = {
+      ...frameStyle,
+      filter: "drop-shadow(0 8px 18px rgba(0, 0, 0, 0.24))",
     };
   }
 
-  if (isFullscreen) {
-    return (
-      <div style={containerStyle}>
-        {cue.kind === "video" ? (
-          <OffthreadVideo src={cue.url} muted style={mediaStyle} />
-        ) : (
-          <Img src={cue.url} style={mediaStyle} />
-        )}
-      </div>
-    );
-  }
-
   return (
-    <div style={containerStyle}>
+    <div style={anchorStyle}>
       <div style={frameStyle}>
         {cue.kind === "video" ? (
           <OffthreadVideo src={cue.url} muted style={mediaStyle} />

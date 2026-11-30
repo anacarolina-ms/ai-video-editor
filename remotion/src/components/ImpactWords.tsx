@@ -30,6 +30,8 @@ function resolveFontFamily(overlay: TextOverlayProp): string {
       return "'JetBrains Mono', monospace";
     case "retro_pixel":
       return "'Press Start 2P', 'VT323', monospace";
+    case "hook_headline":
+      return "'Inter', 'Montserrat', Helvetica, Arial, sans-serif";
     case "impact_word":
     default:
       return "'Montserrat', sans-serif";
@@ -63,11 +65,12 @@ const SingleOverlay: React.FC<{
 
   const color = BRAND_PALETTE[overlay.accentColor] || BRAND_PALETTE.blue;
   const isImpact = overlay.kind === "impact_word";
+  const isHook = overlay.kind === "hook_headline";
   const isIrony = overlay.kind === "irony_callout";
   const isRetro = overlay.kind === "retro_pixel";
 
   const fontFamily = resolveFontFamily(overlay);
-  const desiredWeight = isImpact ? 900 : 700;
+  const desiredWeight = isImpact ? 900 : isHook ? 800 : 700;
   const resolvedWeight = clampFontWeight(fontFamily, desiredWeight, fontWeights);
 
   let fontSize = isVertical ? 54 : 60;
@@ -79,6 +82,8 @@ const SingleOverlay: React.FC<{
     } else {
       fontSize = isVertical ? 94 : 112;
     }
+  } else if (isHook) {
+    fontSize = isVertical ? 60 : 56;
   } else if (isRetro) {
     fontSize = isVertical ? 40 : 48;
   } else if (overlay.kind === "chapter_handwritten") {
@@ -136,9 +141,9 @@ const SingleOverlay: React.FC<{
           color,
           textAlign: "center",
           textTransform: isImpact ? "uppercase" : "none",
-          letterSpacing: isImpact ? "0.03em" : "0.01em",
-          lineHeight: 1.15,
-          maxWidth: "88%",
+          letterSpacing: isImpact ? "0.03em" : isHook ? "-0.02em" : "0.01em",
+          lineHeight: isHook ? 1.1 : 1.15,
+          maxWidth: isHook ? "82%" : "88%",
           textShadow,
           transform: `scale(${scale})`,
         }}

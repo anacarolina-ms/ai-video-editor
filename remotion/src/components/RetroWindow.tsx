@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Audio,
   Sequence,
   interpolate,
   spring,
@@ -10,6 +11,7 @@ import { BRAND_PALETTE, RetroWindowIcon, RetroWindowProp } from "../types";
 
 interface RetroWindowsProps {
   windows: RetroWindowProp[];
+  typingAudioUrl?: string;
 }
 
 const RetroDialogIcon: React.FC<{ icon: RetroWindowIcon; accent: string }> = ({
@@ -359,7 +361,8 @@ const RetroCliWindow: React.FC<{
 const SingleRetroWindow: React.FC<{
   win: RetroWindowProp;
   durationFrames: number;
-}> = ({ win, durationFrames }) => {
+  typingAudioUrl?: string;
+}> = ({ win, durationFrames, typingAudioUrl }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
@@ -436,45 +439,68 @@ const SingleRetroWindow: React.FC<{
       break;
   }
 
+  const typingDurationFrames = Math.max(1, typingEnd - typingStart);
+
   return (
-    <div style={containerStyle}>
-      <div
-        style={{
-          transform: `scale(${(enterProgress * userScale).toFixed(4)})`,
-          transformOrigin: "center center",
-        }}
-      >
-        {win.style === "macos_classic" ? (
-          <MacOsClassicWindow
-            win={win}
-            visibleText={visibleText}
-            showCursor={showCursor}
-            boxWidth={boxWidth}
-            accent={accent}
+    <>
+      {typingAudioUrl && typingDurationFrames > 1 && (
+        <Sequence from={typingStart} durationInFrames={typingDurationFrames}>
+          <Audio
+            src={typingAudioUrl}
+            endAt={typingDurationFrames}
+            volume={(f) =>
+              interpolate(
+                f,
+                [Math.max(0, typingDurationFrames - 4), typingDurationFrames],
+                [0.35, 0],
+                { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+              )
+            }
           />
-        ) : win.style === "retro_cli" ? (
-          <RetroCliWindow
-            win={win}
-            visibleText={visibleText}
-            showCursor={showCursor}
-            boxWidth={boxWidth}
-            accent={accent}
-          />
-        ) : (
-          <Win95Window
-            win={win}
-            visibleText={visibleText}
-            showCursor={showCursor}
-            boxWidth={boxWidth}
-            accent={accent}
-          />
-        )}
+        </Sequence>
+      )}
+      <div style={containerStyle}>
+        <div
+          style={{
+            transform: `scale(${(enterProgress * userScale).toFixed(4)})`,
+            transformOrigin: "center center",
+          }}
+        >
+          {win.style === "macos_classic" ? (
+            <MacOsClassicWindow
+              win={win}
+              visibleText={visibleText}
+              showCursor={showCursor}
+              boxWidth={boxWidth}
+              accent={accent}
+            />
+          ) : win.style === "retro_cli" ? (
+            <RetroCliWindow
+              win={win}
+              visibleText={visibleText}
+              showCursor={showCursor}
+              boxWidth={boxWidth}
+              accent={accent}
+            />
+          ) : (
+            <Win95Window
+              win={win}
+              visibleText={visibleText}
+              showCursor={showCursor}
+              boxWidth={boxWidth}
+              accent={accent}
+            />
+          )}
+        </div>
       </div>
-    </div>
+    </>
   );
 };
 
-export const RetroWindows: React.FC<RetroWindowsProps> = ({ windows }) => {
+export const RetroWindows: React.FC<RetroWindowsProps> = ({
+  windows,
+  typingAudioUrl,
+}) => {
   const { fps } = useVideoConfig();
 
   return (
@@ -491,7 +517,11 @@ export const RetroWindows: React.FC<RetroWindowsProps> = ({ windows }) => {
             from={from}
             durationInFrames={durationInFrames}
           >
-            <SingleRetroWindow win={win} durationFrames={durationInFrames} />
+            <SingleRetroWindow
+              win={win}
+              durationFrames={durationInFrames}
+              typingAudioUrl={typingAudioUrl}
+            />
           </Sequence>
         );
       })}

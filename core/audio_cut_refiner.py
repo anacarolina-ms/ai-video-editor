@@ -21,9 +21,9 @@ from models import CutSegment, EditPlan, Transcript, WordTimestamp
 
 logger = logging.getLogger(__name__)
 
-# Padrões comuns de hesitação/preenchimento vocal em PT/EN
+# Padrões comuns de hesitação/preenchimento vocal em PT/EN (evita falsos positivos como o artigo "um" em PT!)
 _HESITATION_RE = re.compile(
-    r"^(?:e+h*|a+h*|u+h*m*|h+u+m+|h+m+|o+h*|m+m+|e+r+m*)$",
+    r"^(?:e{2,}h*|e+h+|a{2,}h*|a+h+|u+h+m*|u{2,}m+|u+m{2,}|h+u+m+|h+m+|o{2,}h*|o+h+|m{2,}|e+r+m+)$",
     re.IGNORECASE,
 )
 
@@ -124,8 +124,12 @@ def is_hesitation_word(
     if len(norm) >= 2 and _HESITATION_RE.match(norm):
         return True
 
-    # Vogal única ("é", "ã", "a", "e"): só classifica como hesitação se for prolongada (>= 0.28s) ou isolada entre pausas
-    if norm in {"e", "a"} and (dur >= 0.28 or (gap_before >= 0.22 and gap_after >= 0.22)):
+    # Vogal única ("é", "ã", "a", "e"): só classifica como hesitação se estiver isolada entre pausas
+    # ou for muito prolongada e isolada (nunca corta "e"/"a" normais dentro de uma frase fluida)
+    if norm in {"e", "a"} and (
+        (gap_before >= 0.22 and gap_after >= 0.22)
+        or (dur >= 0.45 and is_isolated)
+    ):
         return True
 
     # "tipo" / "ne" isolado e prolongado entre pausas

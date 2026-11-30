@@ -54,6 +54,16 @@ def _find_ffmpeg() -> str:
     return "ffmpeg"
 
 
+def _find_keyboard_typing_wav(assets_dir: Path) -> Path | None:
+    """Localiza o áudio real de digitação `quick-imac-keyboard.wav` na pasta de assets."""
+    if not assets_dir.exists():
+        return None
+    for candidate in assets_dir.rglob("quick-imac-keyboard.wav"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def compute_remotion_canvas(
     metadata: VideoMetadata,
     aspect_ratio: str,
@@ -80,6 +90,7 @@ def build_remotion_cli_args(
     props_path: Path,
     quality: str,
     concurrency: str,
+    gl_backend: str | None = None,
 ) -> list[str]:
     """Monta a lista segura de argumentos da CLI do Remotion (sem shell=True)."""
     is_4k = quality in {"final_4k", "4k"}
@@ -97,8 +108,11 @@ def build_remotion_cli_args(
         f"--crf={crf}",
         f"--scale={scale}",
         "--pixel-format=yuv420p",
+        "--timeout=90000",
         "--log=info",
     ]
+    if gl_backend:
+        args.append(f"--gl={gl_backend}")
     if concurrency:
         args.append(f"--concurrency={concurrency}")
     return args
@@ -202,6 +216,12 @@ def build_remotion_props(
         "pip_top_left": "pip_top_left",
         "pip_bottom_right": "pip_bottom_right",
         "pip_bottom_left": "pip_bottom_left",
+        "side_left_upper": "side_left_upper",
+        "side_right_upper": "side_right_upper",
+        "side_left_lower": "side_left_lower",
+        "side_right_lower": "side_right_lower",
+        "above_video": "above_video",
+        "below_video": "below_video",
         "top": "top_overlay",
         "bottom": "bottom_overlay",
         "center": "center_overlay",
@@ -224,6 +244,38 @@ def build_remotion_props(
                 "opacity": cue.opacity,
                 "borderStyle": cue.border_style,
                 "animatePop": cue.animate_pop,
+            }
+        )
+
+    # 4a2. Media grids (grades centralizadas 3x1, 1x3, 2x2, 3x3 de imagens/GIFs/vídeos)
+    media_grids_props: list[dict[str, Any]] = []
+    for grid in snapped_plan.media_grids:
+        resolved_items: list[dict[str, Any]] = []
+        for aid in grid.asset_ids:
+            asset_path = gif_overrides.get(aid) or assets_manager.resolve_asset_path(aid)
+            if asset_path is None or not asset_path.is_file():
+                continue
+            is_video = asset_path.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}
+            resolved_items.append(
+                {
+                    "url": server.register(asset_path),
+                    "kind": "video" if is_video else "image",
+                }
+            )
+        if not resolved_items:
+            continue
+        media_grids_props.append(
+            {
+                "items": resolved_items,
+                "columns": grid.columns,
+                "rows": grid.rows,
+                "startSec": round(grid.start, 3),
+                "endSec": round(min(total_duration, max(grid.start + 0.2, grid.end)), 3),
+                "position": grid.position,
+                "scaleRatio": grid.scale_ratio,
+                "gap": grid.gap,
+                "borderStyle": grid.border_style,
+                "staggerPop": grid.stagger_pop,
             }
         )
 
@@ -294,7 +346,10 @@ def build_remotion_props(
                 }
             )
 
-    # 6. Intro card + watermark
+    # 6. Intro card + watermark + áudio real de digitação (quick-imac-keyboard.wav)
+    keyboard_wav_path = _find_keyboard_typing_wav(settings.assets_dir)
+    keyboard_typing_url = server.register(keyboard_wav_path) if keyboard_wav_path is not None else None
+
     intro_duration = min(plan.intro_card.duration, total_duration)
     intro_prop: dict[str, Any] = {
         "enabled": bool(plan.intro_card.enabled and plan.intro_card.text.strip()),
@@ -303,8 +358,12 @@ def build_remotion_props(
         "durationSec": round(intro_duration, 2),
         "brandHandle": settings.brand_terminal_handle,
     }
-    if typing_audio_path and typing_audio_path.is_file():
+    if plan.intro_card.sound_style == "keyboard" and keyboard_typing_url is not None:
+        intro_prop["typingAudioUrl"] = keyboard_typing_url
+        intro_prop["isRealKeyboardAudio"] = True
+    elif typing_audio_path and typing_audio_path.is_file():
         intro_prop["typingAudioUrl"] = server.register(typing_audio_path)
+        intro_prop["isRealKeyboardAudio"] = False
 
     # 7. Fontes locais (lê pesos reais da tabela OS/2 de cada TTF/OTF)
     fonts_props, font_weights_map = discover_brand_fonts(settings.assets_dir, server.register)
@@ -329,24 +388,70 @@ def build_remotion_props(
             "style": plan.subtitles.style,
             "fontName": plan.subtitles.font_name,
             "accentColor": plan.subtitles.accent_color,
+            "textCase": plan.subtitles.text_case,
             "outline": plan.subtitles.outline,
             "highlightActiveWord": plan.subtitles.highlight_active_word,
             "maxWordsPerLine": plan.subtitles.max_words_per_line,
             "fontScale": plan.subtitles.font_scale,
         },
+        "subtitleOverrides": [
+            {
+                "startSec": round(ov.start, 3),
+                "endSec": round(min(total_duration, max(ov.start + 0.2, ov.end)), 3),
+                "style": ov.style,
+                "fontName": ov.font_name,
+                "accentColor": ov.accent_color,
+                "textCase": ov.text_case,
+                "outline": ov.outline,
+                "highlightActiveWord": ov.highlight_active_word,
+                "maxWordsPerLine": ov.max_words_per_line,
+                "fontScale": ov.font_scale,
+            }
+            for ov in plan.subtitle_overrides
+        ],
         "introCard": intro_prop,
         "watermarkText": watermark_text,
         "textOverlays": text_overlays_props,
         "visualCues": visual_cues_props,
+        "mediaGrids": media_grids_props,
         "motionCues": motion_cues_props,
         "cameraCues": camera_cues_props,
         "retroWindows": retro_windows_props,
+        "framedCard": {
+            "enabled": plan.framed_card.enabled,
+            "backgroundColor": plan.framed_card.resolved_background_color(),
+            "cardAspect": plan.framed_card.card_aspect,
+            "cardWidthRatio": plan.framed_card.card_width_ratio,
+            "cardRadius": plan.framed_card.card_radius,
+            "topHeadline": plan.framed_card.top_headline,
+            "bottomTagline": plan.framed_card.bottom_tagline,
+            "textColor": plan.framed_card.text_color,
+            "fontName": plan.framed_card.font_name,
+        },
+        "framedCardOverrides": [
+            {
+                "startSec": round(fco.start, 3),
+                "endSec": round(min(total_duration, max(fco.start + 0.2, fco.end)), 3),
+                "enabled": fco.enabled,
+                "backgroundColor": fco.resolved_background_color(),
+                "cardAspect": fco.card_aspect,
+                "cardWidthRatio": fco.card_width_ratio,
+                "cardRadius": fco.card_radius,
+                "topHeadline": fco.top_headline,
+                "bottomTagline": fco.bottom_tagline,
+                "textColor": fco.text_color,
+                "fontName": fco.font_name,
+            }
+            for fco in plan.framed_card_overrides
+        ],
         "sfxCues": sfx_props,
         "fonts": fonts_props,
         "fontWeights": font_weights_map,
     }
     if polished_audio_path and polished_audio_path.is_file():
         props["polishedAudioUrl"] = server.register(polished_audio_path)
+    if keyboard_typing_url is not None:
+        props["keyboardTypingAudioUrl"] = keyboard_typing_url
     if bgm_prop is not None:
         props["bgm"] = bgm_prop
 
@@ -509,14 +614,22 @@ class RemotionRenderer(BaseVideoRenderer):
         overrides: dict[str, Path] = {}
         ffmpeg_bin = _find_ffmpeg()
 
-        for idx, cue in enumerate(request.plan.visual_cues):
-            if cue.asset_id in overrides:
+        gif_targets: list[tuple[str, float]] = [
+            (cue.asset_id, max(0.5, cue.end - cue.start + 0.5))
+            for cue in request.plan.visual_cues
+        ]
+        for grid in request.plan.media_grids:
+            g_dur = max(0.5, grid.end - grid.start + 0.5)
+            for aid in grid.asset_ids:
+                gif_targets.append((aid, g_dur))
+
+        for idx, (asset_id, dur) in enumerate(gif_targets):
+            if asset_id in overrides:
                 continue
-            asset_path = self._assets_manager.resolve_asset_path(cue.asset_id)
+            asset_path = self._assets_manager.resolve_asset_path(asset_id)
             if asset_path is None or asset_path.suffix.lower() != ".gif" or not asset_path.is_file():
                 continue
 
-            dur = max(0.5, cue.end - cue.start + 0.5)
             out_mp4 = work_dir / f"gif_{idx}_{asset_path.stem[:24]}.mp4"
             cmd = [
                 ffmpeg_bin,
@@ -544,7 +657,7 @@ class RemotionRenderer(BaseVideoRenderer):
             )
             await proc.communicate()
             if proc.returncode == 0 and out_mp4.is_file():
-                overrides[cue.asset_id] = out_mp4
+                overrides[asset_id] = out_mp4
             else:
                 logger.warning("Falha ao converter GIF %s para MP4; mantendo arquivo original.", asset_path.name)
 
@@ -643,15 +756,6 @@ class RemotionRenderer(BaseVideoRenderer):
                     encoding="utf-8",
                 )
 
-                cmd = build_remotion_cli_args(
-                    npx_bin=npx_bin,
-                    entry_point="src/index.ts",
-                    output_path=request.output_video.resolve(),
-                    props_path=props_path.resolve(),
-                    quality=request.quality,
-                    concurrency=self._settings.remotion_concurrency,
-                )
-
                 env = os.environ.copy()
                 # Garante que Chromium headless seja encontrado se baixado na raiz do repo
                 root_browser_dir = self._settings.base_dir / ".remotion"
@@ -660,54 +764,90 @@ class RemotionRenderer(BaseVideoRenderer):
                     if exe_matches:
                         env["REMOTION_CHROME_EXECUTABLE"] = str(exe_matches[0])
 
-                logger.info("Iniciando Remotion render (%s): %s", request.quality, " ".join(cmd))
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    cwd=str(self._remotion_dir),
-                    env=env,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                )
-
-                output_tail: list[str] = []
-                last_reported = -1
-
-                assert proc.stdout is not None
-                while True:
-                    raw_line = await proc.stdout.readline()
-                    if not raw_line:
-                        break
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    output_tail.append(line)
-                    if len(output_tail) > 40:
-                        output_tail.pop(0)
-
-                    pct: int | None = None
-                    frame_match = _PROGRESS_FRAMES_RE.search(line)
-                    if frame_match:
-                        cur, tot = int(frame_match.group(1)), int(frame_match.group(2))
-                        if tot > 0:
-                            pct = min(99, int((cur / tot) * 100))
-                    else:
-                        pct_match = _PROGRESS_PCT_RE.search(line)
-                        if pct_match:
-                            pct = min(99, int(pct_match.group(1)))
-
-                    if pct is not None and progress_callback and pct != last_reported:
-                        last_reported = pct
-                        await progress_callback(pct)
-
-                return_code = await proc.wait()
-                if return_code != 0 or not request.output_video.is_file():
-                    tail_text = "\n".join(output_tail[-30:])
-                    raise RuntimeError(
-                        f"Remotion CLI falhou (exit={return_code}):\n{tail_text}"
+                # Tenta render padrão e, em caso de timeout de inicialização do Chromium (comum no Windows
+                # logo após CUDA/Whisper), tenta novamente com --gl=swangle antes de cair para FFmpeg.
+                gl_attempts: list[str | None] = [None, "swangle"]
+                last_error: RuntimeError | None = None
+                for attempt_idx, gl_backend in enumerate(gl_attempts, start=1):
+                    cmd = build_remotion_cli_args(
+                        npx_bin=npx_bin,
+                        entry_point="src/index.ts",
+                        output_path=request.output_video.resolve(),
+                        props_path=props_path.resolve(),
+                        quality=request.quality,
+                        concurrency=self._settings.remotion_concurrency,
+                        gl_backend=gl_backend,
+                    )
+                    logger.info(
+                        "Iniciando Remotion render (%s, tentativa %d/%d): %s",
+                        request.quality,
+                        attempt_idx,
+                        len(gl_attempts),
+                        " ".join(cmd),
+                    )
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        cwd=str(self._remotion_dir),
+                        env=env,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.STDOUT,
                     )
 
-                if progress_callback:
-                    await progress_callback(100)
-                return request.output_video
+                    output_tail: list[str] = []
+                    last_reported = -1
+
+                    assert proc.stdout is not None
+                    while True:
+                        raw_line = await proc.stdout.readline()
+                        if not raw_line:
+                            break
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        output_tail.append(line)
+                        if len(output_tail) > 40:
+                            output_tail.pop(0)
+
+                        pct: int | None = None
+                        frame_match = _PROGRESS_FRAMES_RE.search(line)
+                        if frame_match:
+                            cur, tot = int(frame_match.group(1)), int(frame_match.group(2))
+                            if tot > 0:
+                                pct = min(99, int((cur / tot) * 100))
+                        else:
+                            pct_match = _PROGRESS_PCT_RE.search(line)
+                            if pct_match:
+                                pct = min(99, int(pct_match.group(1)))
+
+                        if pct is not None and progress_callback and pct != last_reported:
+                            last_reported = pct
+                            await progress_callback(pct)
+
+                    return_code = await proc.wait()
+                    if return_code == 0 and request.output_video.is_file():
+                        if progress_callback:
+                            await progress_callback(100)
+                        return request.output_video
+
+                    tail_text = "\n".join(output_tail[-30:])
+                    last_error = RuntimeError(
+                        f"Remotion CLI falhou (exit={return_code}):\n{tail_text}"
+                    )
+                    is_transient_err = (
+                        "Timed out" in tail_text
+                        or "connect to the browser" in tail_text
+                        or "Failed to launch the browser" in tail_text
+                        or "ECONNREFUSED" in tail_text
+                    )
+                    if is_transient_err and attempt_idx < len(gl_attempts):
+                        logger.warning(
+                            "Erro transitório no Remotion na tentativa %d; tentando novamente com --gl=swangle...",
+                            attempt_idx,
+                        )
+                        continue
+                    raise last_error
+
+                assert last_error is not None
+                raise last_error
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)

@@ -46,6 +46,23 @@ def test_remap_words_removes_cut_gaps_accurately() -> None:
     assert remapped[1].end == 3.2
 
 
+def test_remap_words_deduplicates_word_straddling_touching_segments() -> None:
+    words = [
+        WordTimestamp(word="falar", start=10.20, end=10.62),
+        WordTimestamp(word="um", start=10.62, end=10.82),
+        WordTimestamp(word="pouco", start=10.82, end=11.20),
+    ]
+    # Dois segmentos contíguos divididos bem no meio de "um" (10.71)
+    segments = [
+        CutSegment(start=10.00, end=10.71),
+        CutSegment(start=10.71, end=11.30),
+    ]
+    remapped = remap_words_to_edited_timeline(words, segments)
+    assert [w.word for w in remapped] == ["falar", "um", "pouco"]
+    assert remapped[1].start == 0.62
+    assert remapped[1].end == 0.82
+
+
 def test_build_ass_subtitles_generates_valid_reels_yellow_file(tmp_path: Path) -> None:
     words = [
         WordTimestamp(word="Fala", start=0.2, end=0.6),
@@ -227,3 +244,49 @@ def test_snap_syncs_impact_pip_camera_and_retro_across_jump_cuts() -> None:
     assert snapped.camera_cues[0].start == 3.2
     # "no código" -> 8.9 - 5.0 = 3.9s
     assert snapped.retro_windows[0].start == 3.9
+
+
+def test_snap_drops_orphaned_cues_when_anchor_was_cut_out_and_matches_pre_replacement() -> None:
+    words = [
+        WordTimestamp(word="Moro", start=1.0, end=1.3),
+        WordTimestamp(word="em", start=1.3, end=1.5),
+        WordTimestamp(word="Isara", start=1.5, end=2.0),
+        # Segmento cortado (10.0 -> 14.0 não está em segments)
+        WordTimestamp(word="programo", start=11.0, end=11.5),
+        WordTimestamp(word="C", start=11.5, end=11.7),
+        WordTimestamp(word="Sharp", start=11.7, end=12.1),
+    ]
+    plan = EditPlan(
+        summary_pt="Teste descarte de cues órfãos",
+        segments=[CutSegment(start=0.0, end=5.0)],
+        subtitle_replacements=[SubtitleReplacement(wrong="Isara", correct="Içara")],
+        text_overlays=[
+            TextOverlayCue(
+                text="C# & JavaScript",
+                kind="impact_word",
+                start=2.5,
+                end=4.0,
+                anchor_text="C Sharp",
+            ),
+            TextOverlayCue(
+                text="IÇARA",
+                kind="impact_word",
+                start=0.5,
+                end=2.0,
+                anchor_text="Isara",  # pré-replacement, mas presente no segmento mantido
+            ),
+        ],
+        audio_cues=[
+            AudioAssetCue(asset_id="sfx_orphan", kind="sfx", start=2.5, volume_db=-8.0),
+            AudioAssetCue(asset_id="sfx_kept", kind="sfx", start=0.5, volume_db=-8.0),
+        ],
+    )
+
+    snapped = snap_impact_cues_to_words(plan, words)
+    # "C Sharp" foi cortado -> overlay e SFX pareado são descartados
+    assert len(snapped.text_overlays) == 1
+    assert snapped.text_overlays[0].text == "IÇARA"
+    assert snapped.text_overlays[0].start == 1.5
+    assert len(snapped.audio_cues) == 1
+    assert snapped.audio_cues[0].asset_id == "sfx_kept"
+    assert snapped.audio_cues[0].start == 1.5

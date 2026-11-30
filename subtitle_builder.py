@@ -43,8 +43,10 @@ def remap_words_to_edited_timeline(
     words: list[WordTimestamp],
     segments: list[CutSegment],
 ) -> list[WordTimestamp]:
-    """Remapeia timestamps das palavras originais para a linha do tempo pós-jump-cut."""
+    """Remapeia timestamps das palavras originais para a linha do tempo pós-jump-cut sem duplicar palavras nas bordas."""
     remapped: list[WordTimestamp] = []
+    emitted_word_indices: list[int] = []
+    seen_indices: set[int] = set()
     timeline_offset = 0.0
 
     for seg in segments:
@@ -52,7 +54,7 @@ def remap_words_to_edited_timeline(
         if seg_duration <= 0.0:
             continue
 
-        for word in words:
+        for w_idx, word in enumerate(words):
             if word.end <= seg.start or word.start >= seg.end:
                 continue
             clipped_start = max(word.start, seg.start)
@@ -60,15 +62,29 @@ def remap_words_to_edited_timeline(
             if clipped_end - clipped_start < 0.02:
                 continue
 
-            new_start = timeline_offset + (clipped_start - seg.start)
-            new_end = timeline_offset + (clipped_end - seg.start)
+            new_start = round(timeline_offset + (clipped_start - seg.start), 3)
+            new_end = round(timeline_offset + (clipped_end - seg.start), 3)
+
+            # Se a mesma palavra original cruza a fronteira de dois segmentos contíguos (ex: seg.end == next.start),
+            # funde o timestamp final na palavra já emitida em vez de duplicá-la ("E E", "UM UM").
+            if w_idx in seen_indices:
+                if (
+                    emitted_word_indices
+                    and emitted_word_indices[-1] == w_idx
+                    and new_start - remapped[-1].end <= 0.06
+                ):
+                    remapped[-1] = remapped[-1].model_copy(update={"end": max(remapped[-1].end, new_end)})
+                continue
+
             remapped.append(
                 WordTimestamp(
                     word=word.word,
-                    start=round(new_start, 3),
-                    end=round(new_end, 3),
+                    start=new_start,
+                    end=new_end,
                 )
             )
+            emitted_word_indices.append(w_idx)
+            seen_indices.add(w_idx)
 
         timeline_offset += seg_duration
 
@@ -273,21 +289,40 @@ def snap_impact_cues_to_words(
     """
     if not original_words:
         return plan
-    if not (plan.text_overlays or plan.visual_cues or plan.camera_cues or plan.retro_windows):
+    if not (plan.text_overlays or plan.visual_cues or plan.media_grids or plan.camera_cues or plan.retro_windows):
         return plan
 
     if already_remapped:
         remapped = list(original_words)
+        remapped_raw = remapped
+        orig_norm_words: list[str] = []
     else:
-        remapped = remap_words_to_edited_timeline(original_words, plan.segments)
-        if plan.subtitle_replacements:
-            remapped = apply_subtitle_replacements(remapped, plan.subtitle_replacements)
+        remapped_raw = remap_words_to_edited_timeline(original_words, plan.segments)
+        remapped = (
+            apply_subtitle_replacements(remapped_raw, plan.subtitle_replacements)
+            if plan.subtitle_replacements
+            else remapped_raw
+        )
+        orig_norm_words = [_normalize_match_token(w.word) for w in original_words]
     if not remapped:
         return plan
 
     norm_words = [_normalize_match_token(w.word) for w in remapped]
+    norm_raw_words = [_normalize_match_token(w.word) for w in remapped_raw]
     edited_dur = plan.edited_duration
     sfx_shifts: list[tuple[float, float]] = []
+    dropped_sfx_times: list[float] = []
+
+    def _find_in_kept(anchor: str, target_start: float) -> tuple[float, float] | None:
+        found = _find_anchor_span(anchor, remapped, norm_words, target_start)
+        if found is None and remapped_raw is not remapped:
+            found = _find_anchor_span(anchor, remapped_raw, norm_raw_words, target_start)
+        return found
+
+    def _was_cut_out(anchor: str) -> bool:
+        if already_remapped or not orig_norm_words:
+            return False
+        return _find_anchor_span(anchor, original_words, orig_norm_words, 0.0) is not None
 
     # 1. Text overlays (impact_word usa anchor_text ou o próprio text; outros tipos usam anchor_text)
     new_overlays: list[TextOverlayCue] = []
@@ -297,7 +332,7 @@ def snap_impact_cues_to_words(
             new_overlays.append(ov)
             continue
 
-        span = _find_anchor_span(anchor, remapped, norm_words, ov.start)
+        span = _find_in_kept(anchor, ov.start)
         if span is not None:
             span_start, span_end = span
             base_dur = max(0.6, ov.end - ov.start)
@@ -306,6 +341,8 @@ def snap_impact_cues_to_words(
             snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
             sfx_shifts.append((ov.start, snapped_start))
             new_overlays.append(ov.model_copy(update={"start": snapped_start, "end": snapped_end}))
+        elif _was_cut_out(anchor):
+            dropped_sfx_times.append(ov.start)
         else:
             new_overlays.append(ov)
 
@@ -315,13 +352,15 @@ def snap_impact_cues_to_words(
         if not vc.anchor_text:
             new_visual_cues.append(vc)
             continue
-        span = _find_anchor_span(vc.anchor_text, remapped, norm_words, vc.start)
+        span = _find_in_kept(vc.anchor_text, vc.start)
         if span is not None:
             dur = max(0.4, vc.end - vc.start)
             snapped_start = round(span[0], 3)
             snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
             sfx_shifts.append((vc.start, snapped_start))
             new_visual_cues.append(vc.model_copy(update={"start": snapped_start, "end": snapped_end}))
+        elif _was_cut_out(vc.anchor_text):
+            dropped_sfx_times.append(vc.start)
         else:
             new_visual_cues.append(vc)
 
@@ -331,13 +370,15 @@ def snap_impact_cues_to_words(
         if not cc.anchor_text:
             new_camera_cues.append(cc)
             continue
-        span = _find_anchor_span(cc.anchor_text, remapped, norm_words, cc.start)
+        span = _find_in_kept(cc.anchor_text, cc.start)
         if span is not None:
             dur = max(0.3, cc.end - cc.start)
             snapped_start = round(span[0], 3)
             snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
             sfx_shifts.append((cc.start, snapped_start))
             new_camera_cues.append(cc.model_copy(update={"start": snapped_start, "end": snapped_end}))
+        elif _was_cut_out(cc.anchor_text):
+            dropped_sfx_times.append(cc.start)
         else:
             new_camera_cues.append(cc)
 
@@ -347,25 +388,47 @@ def snap_impact_cues_to_words(
         if not rw.anchor_text:
             new_retro_windows.append(rw)
             continue
-        span = _find_anchor_span(rw.anchor_text, remapped, norm_words, rw.start)
+        span = _find_in_kept(rw.anchor_text, rw.start)
         if span is not None:
             dur = max(0.6, rw.end - rw.start)
             snapped_start = round(span[0], 3)
             snapped_end = round(min(edited_dur, max(snapped_start + 0.3, snapped_start + dur)), 3)
             sfx_shifts.append((rw.start, snapped_start))
             new_retro_windows.append(rw.model_copy(update={"start": snapped_start, "end": snapped_end}))
+        elif _was_cut_out(rw.anchor_text):
+            dropped_sfx_times.append(rw.start)
         else:
             new_retro_windows.append(rw)
 
-    # 5. Alinha SFX pareados ao mesmo timestamp original dos cues sincronizados
+    # 4b. Media grids (grades centralizadas 3x1, 1x3, 2x2, 3x3 com anchor_text)
+    new_media_grids = []
+    for mg in plan.media_grids:
+        if not mg.anchor_text:
+            new_media_grids.append(mg)
+            continue
+        span = _find_in_kept(mg.anchor_text, mg.start)
+        if span is not None:
+            dur = max(0.5, mg.end - mg.start)
+            snapped_start = round(span[0], 3)
+            snapped_end = round(min(edited_dur, max(snapped_start + 0.2, snapped_start + dur)), 3)
+            sfx_shifts.append((mg.start, snapped_start))
+            new_media_grids.append(mg.model_copy(update={"start": snapped_start, "end": snapped_end}))
+        elif _was_cut_out(mg.anchor_text):
+            dropped_sfx_times.append(mg.start)
+        else:
+            new_media_grids.append(mg)
+
+    # 5. Alinha (ou remove) SFX pareados aos cues sincronizados / descartados
     new_audio_cues = list(plan.audio_cues)
-    if sfx_shifts:
+    if sfx_shifts or dropped_sfx_times:
         updated_audio = []
         for cue in new_audio_cues:
             if cue.kind == "sfx":
                 matched_new = next((new_t for old_t, new_t in sfx_shifts if abs(cue.start - old_t) <= 0.25), None)
                 if matched_new is not None:
                     cue = cue.model_copy(update={"start": matched_new})
+                elif any(abs(cue.start - drop_t) <= 0.25 for drop_t in dropped_sfx_times):
+                    continue
             updated_audio.append(cue)
         new_audio_cues = updated_audio
 
@@ -373,6 +436,7 @@ def snap_impact_cues_to_words(
         update={
             "text_overlays": new_overlays,
             "visual_cues": new_visual_cues,
+            "media_grids": new_media_grids,
             "camera_cues": new_camera_cues,
             "retro_windows": new_retro_windows,
             "audio_cues": new_audio_cues,
@@ -441,6 +505,20 @@ def build_ass_subtitles(
         highlight_color = accent_ass
         uppercase = False
         max_words = max(config.max_words_per_line, 8)
+    elif config.style == "word_by_word_thin":
+        # 1 palavra por vez em fonte mais fina posicionada em 2/3 da tela
+        font_name = _canonical_font_name(config.font_name, "Inter")
+        font_size = max(28, int(base_scale * 0.048 * scale_mult))
+        bold_flag = 0
+        outline = 1.5 if config.outline else 0.0
+        shadow = 1.2
+        back_color = "&H60000000"
+        alignment = 2
+        margin_v = int(play_res_y * 0.40)
+        primary_color = "&H00FFFFFF"
+        highlight_color = "&H00FFFFFF"
+        uppercase = False
+        max_words = 1
     elif config.style == "reels_white":
         # Bold centralizado (sem contorno preto quando outline=False)
         font_name = _canonical_font_name(config.font_name, "Montserrat")
@@ -551,11 +629,21 @@ def build_ass_subtitles(
                 f"Dialogue: 1,{_format_ass_time(wm_start)},{_format_ass_time(wm_end)},TimeskipMono,,0,0,0,,{wm_tags}{_escape_ass_text(clean_wm)}"
             )
 
+    def _apply_case(text: str) -> str:
+        tc = config.text_case
+        if tc == "uppercase":
+            return text.upper()
+        if tc == "lowercase":
+            return text.lower()
+        if tc == "sentence":
+            return text
+        return text.upper() if uppercase else text
+
     # 1. Legendas de fala (Layer 0)
     if remapped:
         chunks = _group_words_into_chunks(remapped, max_words=max_words)
         for chunk in chunks:
-            if config.highlight_active_word:
+            if config.highlight_active_word and config.style != "word_by_word_thin":
                 for active_idx, active_word in enumerate(chunk):
                     ev_start = active_word.start
                     ev_end = chunk[active_idx + 1].start if active_idx + 1 < len(chunk) else active_word.end
@@ -564,7 +652,7 @@ def build_ass_subtitles(
 
                     rendered_tokens: list[str] = []
                     for idx, w in enumerate(chunk):
-                        txt = _escape_ass_text(w.word.upper() if uppercase else w.word)
+                        txt = _escape_ass_text(_apply_case(w.word))
                         if idx == active_idx:
                             rendered_tokens.append(
                                 f"{{\\c{highlight_color}\\fscx106\\fscy106}}{txt}{{\\c{primary_color}\\fscx100\\fscy100}}"
@@ -580,7 +668,7 @@ def build_ass_subtitles(
                 ev_start = chunk[0].start
                 ev_end = max(chunk[-1].end, ev_start + 0.1)
                 line_text = " ".join(
-                    _escape_ass_text(w.word.upper() if uppercase else w.word) for w in chunk
+                    _escape_ass_text(_apply_case(w.word)) for w in chunk
                 )
                 events.append(
                     f"Dialogue: 0,{_format_ass_time(ev_start)},{_format_ass_time(ev_end)},Default,,0,0,0,,{line_text}"
@@ -604,6 +692,9 @@ def build_ass_subtitles(
         elif ov.kind == "impact_word":
             style_name = "TimeskipMono"
             default_fn = "VT323"
+        elif ov.kind == "hook_headline":
+            style_name = "Default"
+            default_fn = "Inter"
         else:  # timeskip_text
             style_name = "TimeskipMono"
             default_fn = "JetBrains Mono"

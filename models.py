@@ -3,11 +3,33 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 AccentColor = Literal["blue", "pink", "orange", "purple", "white", "yellow"]
+FramedCardBackdropPreset = Literal[
+    "hot_pink",
+    "magenta",
+    "electric_purple",
+    "cobalt_blue",
+    "sun_orange",
+    "acid_yellow",
+    "cream",
+    "charcoal",
+]
+FRAMED_CARD_BACKDROP_HEX: dict[str, str] = {
+    "hot_pink": "#FF007F",
+    "magenta": "#E1007A",
+    "electric_purple": "#7B2CBF",
+    "cobalt_blue": "#2563EB",
+    "sun_orange": "#FF5E1A",
+    "acid_yellow": "#FFE15D",
+    "cream": "#FAF5EE",
+    "charcoal": "#141418",
+}
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 class WordTimestamp(BaseModel):
@@ -91,22 +113,34 @@ class SubtitleReplacement(BaseModel):
     correct: str = Field(min_length=1, description="Forma ortográfica correta em português ou inglês.")
 
 
+SubtitleStyle = Literal["reels_yellow", "reels_white", "minimal_bottom", "word_by_word_thin", "none"]
+SubtitleTextCase = Literal["default", "uppercase", "lowercase", "sentence"]
+
+
 class SubtitleConfig(BaseModel):
     """Configuração de legendas queimadas no vídeo."""
 
     enabled: bool = Field(default=True, description="Se true, queima legendas no vídeo.")
-    style: Literal["reels_yellow", "reels_white", "minimal_bottom", "none"] = Field(
+    style: SubtitleStyle = Field(
         default="reels_yellow",
         description=(
             "Estilo visual: minimal_bottom (16:9 sentence case discreta no terço inferior com sombra 35%), "
             "reels_yellow (9:16 bold centralizada com destaque de cor), "
-            "reels_white (9:16 bold branca com contorno preto 2-3px), none."
+            "reels_white (9:16 bold branca), "
+            "word_by_word_thin (1 palavra por vez em fonte mais fina posicionada em 2/3 da tela), none."
         ),
     )
-    font_name: str = Field(default="Montserrat", description="Nome da fonte para legenda .ass (ex: Montserrat, Inter).")
+    font_name: str = Field(default="Montserrat", description="Nome da fonte para legenda (ex: Montserrat, Inter).")
     accent_color: AccentColor = Field(
         default="pink",
         description="Cor de destaque da palavra falada (pink=#FF6EC7, blue=#4CC9F0, orange=#FF9F43, purple=#B388FF, white=#FFFFFF, yellow=#FFE15D).",
+    )
+    text_case: SubtitleTextCase = Field(
+        default="default",
+        description=(
+            "Caixa das letras na legenda: default (padrão do estilo), uppercase (TUDO MAIÚSCULO), "
+            "lowercase (tudo minúsculo) ou sentence (mantém capitalização natural da transcrição)."
+        ),
     )
     outline: bool = Field(
         default=False,
@@ -128,6 +162,26 @@ class SubtitleConfig(BaseModel):
         le=1.6,
         description="Multiplicador de tamanho da legenda (1.0 = padrão, 1.25 = texto maior).",
     )
+
+
+class SubtitleStyleOverride(BaseModel):
+    """Sobrescreve o estilo/configuração de legenda apenas em um intervalo [start, end] da timeline pós-corte."""
+
+    start: float = Field(ge=0.0, description="Início em segundos na timeline PÓS-CORTE.")
+    end: float = Field(gt=0.0, description="Fim em segundos na timeline PÓS-CORTE.")
+    style: SubtitleStyle = Field(
+        description="Estilo de legenda ativo neste intervalo (ex: word_by_word_thin, reels_white, minimal_bottom, none)."
+    )
+    font_name: str | None = Field(default=None, description="Fonte opcional para este intervalo.")
+    accent_color: AccentColor | None = Field(default=None, description="Cor de destaque opcional para este intervalo.")
+    text_case: SubtitleTextCase | None = Field(
+        default=None,
+        description="Caixa do texto opcional neste intervalo: default, uppercase, lowercase ou sentence.",
+    )
+    outline: bool | None = Field(default=None)
+    highlight_active_word: bool | None = Field(default=None)
+    max_words_per_line: int | None = Field(default=None, ge=1, le=12)
+    font_scale: float | None = Field(default=None, ge=0.7, le=1.6)
 
 
 class FramingConfig(BaseModel):
@@ -180,17 +234,25 @@ class AudioPolishConfig(BaseModel):
 
 
 class TextOverlayCue(BaseModel):
-    """Texto estilizado queimado em tela (capítulos, retrô pixel, ironias ou timeskip)."""
+    """Texto estilizado queimado em tela (capítulos, retrô pixel, ironias, hook headline ou timeskip)."""
 
     text: str = Field(min_length=1, max_length=140, description="Texto curto a exibir na tela.")
-    kind: Literal["chapter_handwritten", "irony_callout", "timeskip_text", "retro_pixel", "impact_word"] = Field(
+    kind: Literal[
+        "chapter_handwritten",
+        "irony_callout",
+        "timeskip_text",
+        "retro_pixel",
+        "impact_word",
+        "hook_headline",
+    ] = Field(
         default="chapter_handwritten",
         description=(
             "chapter_handwritten (Caveat/Patrick Hand), "
             "irony_callout (Playfair Display Italic), "
             "timeskip_text (JetBrains Mono), "
             "retro_pixel (Press Start 2P ou VT323), "
-            "impact_word (palavra/frase de impacto BEM GRANDE com animação pop-in sincronizada com SFX)."
+            "impact_word (palavra/frase de impacto BEM GRANDE com animação pop-in sincronizada com SFX), "
+            "hook_headline (título de gancho bold sans-serif limpo estilo Reels/TikTok)."
         ),
     )
     font_name: str | None = Field(
@@ -291,15 +353,23 @@ class VisualAssetCue(BaseModel):
         "center",
         "top",
         "bottom",
+        "above_video",
+        "below_video",
         "pip_top_right",
         "pip_top_left",
         "pip_bottom_right",
         "pip_bottom_left",
+        "side_left_upper",
+        "side_right_upper",
+        "side_left_lower",
+        "side_right_lower",
     ] = Field(
         default="center",
         description=(
-            "Posicionamento do overlay/imagem na tela: fullscreen, center, top, bottom "
-            "ou cantos Picture-in-Picture (pip_top_right, pip_top_left, pip_bottom_right, pip_bottom_left)."
+            "Posicionamento do overlay/imagem na tela: fullscreen, center, top, bottom, "
+            "logo acima ou abaixo do vídeo nas bordas coloridas (above_video, below_video), "
+            "4 cantos Picture-in-Picture (pip_top_right, pip_top_left, pip_bottom_right, pip_bottom_left) "
+            "ou laterais de colagem (side_left_upper, side_right_upper, side_left_lower, side_right_lower)."
         ),
     )
     scale_ratio: float = Field(
@@ -313,11 +383,12 @@ class VisualAssetCue(BaseModel):
         default=None,
         description="Cor hex opcional para remover fundo (ex: '0x00FF00' para verde ou '0x000000' para preto).",
     )
-    border_style: Literal["none", "white_rounded", "glass"] = Field(
-        default="white_rounded",
+    border_style: Literal["none", "white_rounded", "glass", "collage_sticker"] = Field(
+        default="none",
         description=(
             "Moldura do overlay flutuante (quando position != fullscreen): "
-            "white_rounded (cantos arredondados rounded-xl + borda branca 2px), glass ou none."
+            "none (padrão: cantos retos sem borda branca), collage_sticker (pop elástico com sombra suave sem borda), "
+            "white_rounded (cantos arredondados + borda branca 2px — use apenas se o usuário pedir), glass."
         ),
     )
     animate_pop: bool = Field(
@@ -331,6 +402,59 @@ class VisualAssetCue(BaseModel):
             "Trecho exato (1 a 4 palavras) da transcrição falada no instante em que o PiP/meme deve entrar, "
             "para sincronização exata com a legenda colorida."
         ),
+    )
+
+
+class MediaGridCue(BaseModel):
+    """Grade centralizada de imagens, GIFs ou vídeos com bordas entre as células (ex: 3x1, 1x3, 2x2, 3x3)."""
+
+    asset_ids: list[str] = Field(
+        min_length=1,
+        max_length=9,
+        description="Lista ordenada de IDs exatos do catálogo (imagens, GIFs ou vídeos) para preencher as células da grade.",
+    )
+    columns: int = Field(
+        default=3,
+        ge=1,
+        le=3,
+        description="Número de colunas da grade (1 a 3: ex. 3 para 3x1 ou 3x3, 1 para 1x3, 2 para 2x2).",
+    )
+    rows: int = Field(
+        default=1,
+        ge=1,
+        le=3,
+        description="Número de linhas da grade (1 a 3: ex. 1 para 3x1, 3 para 1x3 ou 3x3, 2 para 2x2).",
+    )
+    start: float = Field(ge=0.0, description="Início em segundos na timeline PÓS-CORTE.")
+    end: float = Field(gt=0.0, description="Fim em segundos na timeline PÓS-CORTE.")
+    position: Literal["center", "top", "bottom", "above_video", "below_video"] = Field(
+        default="center",
+        description="Posição da grade na tela: center (padrão), top, bottom, above_video ou below_video.",
+    )
+    scale_ratio: float = Field(
+        default=0.84,
+        ge=0.35,
+        le=0.96,
+        description="Largura máxima relativa da grade na tela (padrão: 0.84).",
+    )
+    gap: int = Field(
+        default=12,
+        ge=0,
+        le=32,
+        description="Espaçamento em pixels entre as células da grade.",
+    )
+    border_style: Literal["none", "white_rounded", "dark_rounded"] = Field(
+        default="none",
+        description="Borda em cada célula: none (padrão: cantos retos sem borda), white_rounded ou dark_rounded (use apenas se o usuário pedir).",
+    )
+    stagger_pop: bool = Field(
+        default=True,
+        description="Se true, cada célula surge com animação pop em cascata via spring.",
+    )
+    anchor_text: str | None = Field(
+        default=None,
+        max_length=80,
+        description="Trecho exato (1 a 4 palavras) da fala no instante em que a grade deve aparecer.",
     )
 
 
@@ -436,6 +560,111 @@ class MotionGraphicCue(BaseModel):
     )
 
 
+class FramedCardLayoutConfig(BaseModel):
+    """Layout de card de vídeo centralizado sobre fundo sólido vibrante com título superior e frase/legenda inferior."""
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Se true, exibe o vídeo recortado em um card flutuante centralizado (75% a 85% da largura) "
+            "sobre um fundo colorido sólido de alta saturação (ideal para Reels/TikTok 9:16)."
+        ),
+    )
+    background_preset: FramedCardBackdropPreset = Field(
+        default="hot_pink",
+        description=(
+            "Cor chapada vibrante do fundo: hot_pink (#FF007F), magenta (#E1007A), electric_purple (#7B2CBF), "
+            "cobalt_blue (#2563EB), sun_orange (#FF5E1A), acid_yellow (#FFE15D), cream (#FAF5EE) ou charcoal (#141418)."
+        ),
+    )
+    background_hex: str | None = Field(
+        default=None,
+        description="Cor hexadecimal customizada opcional (ex: '#FF007F') que sobrescreve background_preset.",
+    )
+    card_aspect: Literal["portrait_card", "widescreen_16x9", "bottom_3x4"] = Field(
+        default="portrait_card",
+        description=(
+            "Proporção da janela de vídeo dentro do fundo colorido: "
+            "portrait_card (card flutuante recortado centralizado com respiro nos 4 lados), "
+            "widescreen_16x9 (faixa horizontal 16:9 centralizada dentro do 9:16 com bordas coloridas em cima e embaixo) ou "
+            "bottom_3x4 (vídeo 3:4 encostado na borda inferior da tela, com amplo espaço colorido acima e pequenas margens laterais)."
+        ),
+    )
+    card_width_ratio: float = Field(
+        default=0.78,
+        ge=0.65,
+        le=1.0,
+        description="Largura relativa do card de vídeo na tela (0.75 a 0.85 para portrait_card; 0.92 a 1.0 para widescreen_16x9).",
+    )
+    card_radius: int = Field(
+        default=0,
+        ge=0,
+        le=48,
+        description="Raio de arredondamento das bordas do card de vídeo em pixels (padrão: 0 = cantos retos; use 18–24 apenas se o usuário pedir arredondado).",
+    )
+    top_headline: str = Field(
+        default="",
+        max_length=120,
+        description="Título de gancho em tipografia bold sans-serif acima do card de vídeo.",
+    )
+    bottom_tagline: str = Field(
+        default="",
+        max_length=120,
+        description=(
+            "Frase de impacto fixa opcional abaixo do card de vídeo "
+            "(deixe vazio quando quiser apenas as legendas dinâmicas nessa área)."
+        ),
+    )
+    text_color: Literal["white", "black"] = Field(
+        default="white",
+        description="Cor do texto superior/inferior em alto contraste (white ou black).",
+    )
+    font_name: str = Field(
+        default="Inter",
+        description="Fonte bold sans-serif para os textos do card (ex: Inter ou Montserrat).",
+    )
+
+    def resolved_background_color(self) -> str:
+        """Retorna a cor hexadecimal final do fundo (priorizando background_hex válido)."""
+        if self.background_hex:
+            candidate = self.background_hex.strip()
+            if _HEX_COLOR_RE.match(candidate):
+                return candidate.upper()
+        return FRAMED_CARD_BACKDROP_HEX.get(self.background_preset, "#FF007F")
+
+
+class FramedCardOverride(BaseModel):
+    """Sobrescreve o layout de card/faixa colorida em um intervalo [start, end] da timeline pós-corte."""
+
+    start: float = Field(ge=0.0, description="Início em segundos na timeline PÓS-CORTE.")
+    end: float = Field(gt=0.0, description="Fim em segundos na timeline PÓS-CORTE.")
+    enabled: bool = Field(
+        default=True,
+        description="Se true, ativa o card/faixa colorida neste intervalo; se false, exibe vídeo em tela cheia.",
+    )
+    card_aspect: Literal["portrait_card", "widescreen_16x9", "bottom_3x4"] | None = Field(
+        default=None,
+        description="Proporção opcional neste intervalo: portrait_card (card flutuante), widescreen_16x9 (faixa 16:9) ou bottom_3x4 (3:4 encostado na base).",
+    )
+    background_preset: FramedCardBackdropPreset | None = Field(default=None)
+    background_hex: str | None = Field(default=None)
+    card_width_ratio: float | None = Field(default=None, ge=0.65, le=1.0)
+    card_radius: int | None = Field(default=None, ge=0, le=48)
+    top_headline: str | None = Field(default=None, max_length=120)
+    bottom_tagline: str | None = Field(default=None, max_length=120)
+    text_color: Literal["white", "black"] | None = Field(default=None)
+    font_name: str | None = Field(default=None)
+
+    def resolved_background_color(self) -> str | None:
+        if self.background_hex:
+            candidate = self.background_hex.strip()
+            if _HEX_COLOR_RE.match(candidate):
+                return candidate.upper()
+        if self.background_preset:
+            return FRAMED_CARD_BACKDROP_HEX.get(self.background_preset)
+        return None
+
+
 class EditPlan(BaseModel):
     """Plano determinístico de edição retornado pelo Gemini 2.5 Flash."""
 
@@ -447,7 +676,25 @@ class EditPlan(BaseModel):
         description="Lista ordenada de trechos do vídeo ORIGINAL a manter.",
     )
     subtitles: SubtitleConfig = Field(default_factory=SubtitleConfig)
+    subtitle_overrides: list[SubtitleStyleOverride] = Field(
+        default_factory=list,
+        description=(
+            "Trocas temporizadas de estilo de legenda por intervalo na timeline pós-corte "
+            "(ex: estilo Y de 30s a 60s, voltando automaticamente para `subtitles` fora do intervalo)."
+        ),
+    )
     framing: FramingConfig = Field(default_factory=FramingConfig)
+    framed_card: FramedCardLayoutConfig = Field(
+        default_factory=FramedCardLayoutConfig,
+        description="Layout opcional de card de vídeo centralizado sobre fundo sólido vibrante com headline superior e tagline inferior.",
+    )
+    framed_card_overrides: list[FramedCardOverride] = Field(
+        default_factory=list,
+        description=(
+            "Trocas temporizadas do layout de card/faixa por trecho na timeline pós-corte "
+            "(ex: portrait_card de 0s a 30s, widescreen_16x9 de 31s a 60s, voltando ao layout base fora dos intervalos)."
+        ),
+    )
     color_grade: ColorGradeConfig = Field(default_factory=ColorGradeConfig)
     audio_polish: AudioPolishConfig = Field(default_factory=AudioPolishConfig)
     intro_card: IntroCardConfig = Field(default_factory=IntroCardConfig)
@@ -467,6 +714,10 @@ class EditPlan(BaseModel):
     )
     audio_cues: list[AudioAssetCue] = Field(default_factory=list)
     visual_cues: list[VisualAssetCue] = Field(default_factory=list)
+    media_grids: list[MediaGridCue] = Field(
+        default_factory=list,
+        description="Grades centralizadas de imagens/GIFs/vídeos (3x1, 1x3, 2x2, 3x3, etc.) com bordas entre as células.",
+    )
 
     @field_validator("segments")
     @classmethod
@@ -529,6 +780,33 @@ class EditPlan(BaseModel):
             if end - start < 0.15:
                 continue
             visual_cues.append(cue.model_copy(update={"start": round(start, 3), "end": round(end, 3)}))
+
+        media_grids: list[MediaGridCue] = []
+        for grid in self.media_grids:
+            kept_ids = [
+                aid for aid in grid.asset_ids
+                if valid_asset_ids is None or aid in valid_asset_ids
+            ]
+            if not kept_ids:
+                continue
+            start = max(0.0, min(grid.start, edited_duration))
+            end = max(0.0, min(grid.end, edited_duration))
+            if end - start < 0.2:
+                continue
+            max_cells = min(9, max(1, grid.columns) * max(1, grid.rows))
+            media_grids.append(
+                grid.model_copy(
+                    update={
+                        "asset_ids": kept_ids[:max_cells],
+                        "columns": min(max(grid.columns, 1), 3),
+                        "rows": min(max(grid.rows, 1), 3),
+                        "start": round(start, 3),
+                        "end": round(end, 3),
+                        "scale_ratio": round(min(max(grid.scale_ratio, 0.35), 0.96), 3),
+                        "gap": min(max(grid.gap, 0), 32),
+                    }
+                )
+            )
 
         text_overlays: list[TextOverlayCue] = []
         for overlay in self.text_overlays:
@@ -595,17 +873,87 @@ class EditPlan(BaseModel):
         if subtitles.style == "none":
             subtitles = subtitles.model_copy(update={"enabled": False})
 
+        subtitle_overrides: list[SubtitleStyleOverride] = []
+        for ov in sorted(self.subtitle_overrides, key=lambda o: (o.start, o.end)):
+            start = max(0.0, min(ov.start, edited_duration))
+            end = max(0.0, min(ov.end, edited_duration))
+            if end - start < 0.2:
+                continue
+            subtitle_overrides.append(
+                ov.model_copy(
+                    update={
+                        "start": round(start, 3),
+                        "end": round(end, 3),
+                        "font_name": ov.font_name.strip() if ov.font_name else None,
+                    }
+                )
+            )
+
+        clean_hex: str | None = None
+        if self.framed_card.background_hex:
+            candidate_hex = self.framed_card.background_hex.strip()
+            if _HEX_COLOR_RE.match(candidate_hex):
+                clean_hex = candidate_hex.upper()
+        framed_card = self.framed_card.model_copy(
+            update={
+                "background_hex": clean_hex,
+                "card_width_ratio": round(min(max(self.framed_card.card_width_ratio, 0.65), 1.0), 3),
+                "card_radius": min(max(self.framed_card.card_radius, 0), 48),
+                "top_headline": self.framed_card.top_headline.strip(),
+                "bottom_tagline": self.framed_card.bottom_tagline.strip(),
+                "font_name": self.framed_card.font_name.strip() or "Inter",
+            }
+        )
+
+        framed_card_overrides: list[FramedCardOverride] = []
+        for fco in sorted(self.framed_card_overrides, key=lambda o: (o.start, o.end)):
+            start = max(0.0, min(fco.start, edited_duration))
+            end = max(0.0, min(fco.end, edited_duration))
+            if end - start < 0.2:
+                continue
+            ov_hex: str | None = None
+            if fco.background_hex:
+                cand = fco.background_hex.strip()
+                if _HEX_COLOR_RE.match(cand):
+                    ov_hex = cand.upper()
+            framed_card_overrides.append(
+                fco.model_copy(
+                    update={
+                        "start": round(start, 3),
+                        "end": round(end, 3),
+                        "background_hex": ov_hex,
+                        "card_width_ratio": (
+                            round(min(max(fco.card_width_ratio, 0.65), 1.0), 3)
+                            if fco.card_width_ratio is not None
+                            else None
+                        ),
+                        "card_radius": (
+                            min(max(fco.card_radius, 0), 48)
+                            if fco.card_radius is not None
+                            else None
+                        ),
+                        "top_headline": fco.top_headline.strip() if fco.top_headline is not None else None,
+                        "bottom_tagline": fco.bottom_tagline.strip() if fco.bottom_tagline is not None else None,
+                        "font_name": fco.font_name.strip() if fco.font_name else None,
+                    }
+                )
+            )
+
         return self.model_copy(
             update={
                 "segments": cleaned,
                 "subtitles": subtitles,
+                "subtitle_overrides": subtitle_overrides,
                 "framing": self.framing.model_copy(update={"zoom": round(self.framing.zoom, 3)}),
+                "framed_card": framed_card,
+                "framed_card_overrides": framed_card_overrides,
                 "text_overlays": text_overlays,
                 "motion_cues": motion_cues,
                 "camera_cues": camera_cues,
                 "retro_windows": retro_windows,
                 "audio_cues": audio_cues,
                 "visual_cues": visual_cues,
+                "media_grids": media_grids,
             }
         )
 

@@ -5,12 +5,19 @@ import {
   Sequence,
   continueRender,
   delayRender,
+  interpolate,
+  useCurrentFrame,
   useVideoConfig,
 } from "remotion";
 import { AnimatedCaptions } from "./components/AnimatedCaptions";
 import { AnimatedVideoSegment, CameraMotionLayer } from "./components/CameraMotion";
 import { FloatingOverlay } from "./components/FloatingOverlay";
+import {
+  FramedVideoCard,
+  resolveActiveFramedCard,
+} from "./components/FramedVideoCard";
 import { ImpactWords } from "./components/ImpactWords";
+import { MediaGridOverlay } from "./components/MediaGridOverlay";
 import { MotionAssets } from "./components/MotionAssets";
 import { RetroWindows } from "./components/RetroWindow";
 import { RpgIntro } from "./components/RpgIntro";
@@ -19,6 +26,7 @@ import { Watermark } from "./components/Watermark";
 import { MainVideoProps } from "./types";
 
 export const MainVideo: React.FC<MainVideoProps> = (props) => {
+  const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
   const [fontHandle] = useState(() =>
     props.fonts.length > 0 ? delayRender("Loading brand fonts") : null
@@ -77,8 +85,21 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
     : Math.round(fps * 0.3);
   const watermarkDurationFrames = Math.round(3.2 * fps);
 
-  return (
-    <AbsoluteFill style={{ backgroundColor: "#000000", overflow: "hidden" }}>
+  const activeFramedCard = resolveActiveFramedCard(
+    props.framedCard,
+    props.framedCardOverrides,
+    frame / fps
+  );
+  const framedCardEnabled = Boolean(activeFramedCard.enabled);
+  const hasBottomTagline = Boolean(
+    framedCardEnabled && activeFramedCard.bottomTagline.trim()
+  );
+  const hasAnyFramedCard =
+    Boolean(props.framedCard?.enabled) ||
+    Boolean(props.framedCardOverrides && props.framedCardOverrides.length > 0);
+
+  const videoTrack = (
+    <>
       {/* 1. Base video segments with dynamic camera motion (Snap Zoom & Slow Push-in) */}
       <CameraMotionLayer cues={props.cameraCues || []}>
         {props.sourceVideoUrl &&
@@ -124,6 +145,21 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
           }}
         />
       )}
+    </>
+  );
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: "#000000", overflow: "hidden" }}>
+      {hasAnyFramedCard ? (
+        <FramedVideoCard
+          config={activeFramedCard}
+          fontWeights={props.fontWeights}
+        >
+          {videoTrack}
+        </FramedVideoCard>
+      ) : (
+        videoTrack
+      )}
 
       {/* 3. Visual cues (Floating PiP, memes, B-roll, overlays with spring pop) */}
       {props.visualCues.map((cue, idx) => {
@@ -131,7 +167,26 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         const dur = Math.max(1, Math.round((cue.endSec - cue.startSec) * fps));
         return (
           <Sequence key={`vcue-${idx}-${from}`} from={from} durationInFrames={dur}>
-            <FloatingOverlay cue={cue} durationFrames={dur} />
+            <FloatingOverlay
+              cue={cue}
+              durationFrames={dur}
+              framedCard={activeFramedCard}
+            />
+          </Sequence>
+        );
+      })}
+
+      {/* 3b. Centered media grids (3x1, 1x3, 2x2, 3x3, etc.) */}
+      {(props.mediaGrids || []).map((grid, idx) => {
+        const from = Math.max(0, Math.round(grid.startSec * fps));
+        const dur = Math.max(1, Math.round((grid.endSec - grid.startSec) * fps));
+        return (
+          <Sequence key={`mgrid-${idx}-${from}`} from={from} durationInFrames={dur}>
+            <MediaGridOverlay
+              grid={grid}
+              durationFrames={dur}
+              framedCard={activeFramedCard}
+            />
           </Sequence>
         );
       })}
@@ -149,11 +204,35 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
           </Sequence>
         );
       })}
-      {props.introCard.enabled && props.introCard.typingAudioUrl && (
-        <Sequence from={0} durationInFrames={introFrames}>
-          <Audio src={props.introCard.typingAudioUrl} volume={0.65} />
-        </Sequence>
-      )}
+      {props.introCard.enabled &&
+        props.introCard.typingAudioUrl &&
+        (props.introCard.isRealKeyboardAudio ? (() => {
+          const introTypingStart = Math.round(fps * 0.25);
+          const introTypingDur = Math.max(
+            1,
+            Math.round(introFrames * 0.62) - introTypingStart
+          );
+          return (
+            <Sequence from={introTypingStart} durationInFrames={introTypingDur}>
+              <Audio
+                src={props.introCard.typingAudioUrl}
+                endAt={introTypingDur}
+                volume={(f) =>
+                  interpolate(
+                    f,
+                    [Math.max(0, introTypingDur - 5), introTypingDur],
+                    [0.45, 0],
+                    { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+                  )
+                }
+              />
+            </Sequence>
+          );
+        })() : (
+          <Sequence from={0} durationInFrames={introFrames}>
+            <Audio src={props.introCard.typingAudioUrl} volume={0.65} />
+          </Sequence>
+        ))}
 
       {/* 5. Motion Graphics Overlays */}
       {props.introCard.enabled && (
@@ -183,12 +262,21 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
       )}
 
       <MotionAssets cues={props.motionCues || []} />
-      <RetroWindows windows={props.retroWindows || []} />
+      <RetroWindows
+        windows={props.retroWindows || []}
+        typingAudioUrl={props.keyboardTypingAudioUrl}
+      />
       <ImpactWords overlays={props.textOverlays} fontWeights={props.fontWeights} />
       <AnimatedCaptions
         words={props.words}
         config={props.subtitles}
+        overrides={props.subtitleOverrides || []}
         fontWeights={props.fontWeights}
+        framedCard={activeFramedCard}
+        framedCardActive={
+          framedCardEnabled && activeFramedCard.cardAspect !== "bottom_3x4"
+        }
+        hasBottomTagline={hasBottomTagline}
       />
     </AbsoluteFill>
   );

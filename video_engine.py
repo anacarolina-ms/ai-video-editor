@@ -173,10 +173,16 @@ def _overlay_xy_expression(
         "center",
         "top",
         "bottom",
+        "above_video",
+        "below_video",
         "pip_top_right",
         "pip_top_left",
         "pip_bottom_right",
         "pip_bottom_left",
+        "side_left_upper",
+        "side_right_upper",
+        "side_left_lower",
+        "side_right_lower",
     ],
     *,
     is_underline: bool = False,
@@ -184,13 +190,25 @@ def _overlay_xy_expression(
     if position == "fullscreen":
         return "0:0"
     if position == "pip_top_right":
-        return "W-w-48:48"
+        return "W-w-36:48"
     if position == "pip_top_left":
-        return "48:48"
+        return "36:48"
     if position == "pip_bottom_right":
-        return "W-w-48:H-h-140"
+        return "W-w-36:H-h-140"
     if position == "pip_bottom_left":
-        return "48:H-h-140"
+        return "36:H-h-140"
+    if position == "side_left_upper":
+        return "28:H*0.19"
+    if position == "side_right_upper":
+        return "W-w-28:H*0.19"
+    if position == "side_left_lower":
+        return "28:H-h-H*0.17"
+    if position == "side_right_lower":
+        return "W-w-28:H-h-H*0.17"
+    if position == "above_video":
+        return "(W-w)/2:H*0.07"
+    if position == "below_video":
+        return "(W-w)/2:H-h-H*0.12"
     if position == "top":
         return "(W-w)/2:H*0.175" if is_underline else "(W-w)/2:H*0.08"
     if position == "bottom":

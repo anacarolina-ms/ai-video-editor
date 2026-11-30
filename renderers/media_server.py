@@ -25,6 +25,14 @@ mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("video/quicktime", ".mov")
 
 
+class _HighBacklogThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer com fila TCP alta para rajadas simultâneas do Remotion (fontes + áudio + vídeo)."""
+
+    request_queue_size = 128
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 class EphemeralMediaServer:
     """Servidor HTTP local (127.0.0.1:0) que serve apenas arquivos explicitamente registrados.
 
@@ -154,8 +162,7 @@ class EphemeralMediaServer:
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _MediaHandler)
-        self._server.daemon_threads = True
+        self._server = _HighBacklogThreadingHTTPServer(("127.0.0.1", 0), _MediaHandler)
         self._port = int(self._server.server_address[1])
         self._thread = threading.Thread(
             target=self._server.serve_forever,
