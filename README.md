@@ -22,36 +22,35 @@ Bot local em Python 3.12 + React/TypeScript que atua como editor de vídeo autom
 
 ---
 
-## Arquitetura do Projeto
+## Arquitetura do Projeto (Monorepo Modular — Hexagonal)
 
 ```text
-├── bot.py                        # Bot Telegram assíncrono (long-polling, ConversationHandler, /desfazer)
-├── config.py                     # Carregamento do .env, caminhos, RENDER_ENGINE e logging
+├── apps/
+│   ├── bot/main.py               # Driving Adapter: Bot Telegram assíncrono (/etapa, /exportar, /studio, /desfazer)
+│   ├── web_api/main.py           # Driving Adapter: FastAPI local (LAN + Token + Range 206 + Remotion props)
+│   └── studio/                   # Frontend Web Studio (React + Vite + @remotion/player + Design System Light/Dark)
+├── packages/
+│   ├── core/                     # Domínio: StateStore SQLite (WAL), Staged Workflow, AudioCutRefiner
+│   ├── renderers/                # Driven Adapter: BaseVideoRenderer, RemotionRenderer, FFmpegRenderer, MediaServer
+│   ├── exporters/                # Driven Adapter: CleanBundle, CapCutLocalDraft, CapCutCloud
+│   └── remotion/                 # Composição React/TypeScript compartilhada (MainVideo, Captions, Cards, Retro...)
+├── bot.py                        # Entrypoint raiz retrocompatível (`python bot.py`)
+├── web_api.py                    # Entrypoint raiz retrocompatível (`python web_api.py`)
+├── config.py                     # Carregamento do .env, caminhos, LAN URL e logging
 ├── check_env.py                  # Validador de ambiente (Python, FFmpeg, Node/Remotion, GPU, .env, OAuth)
 ├── models.py                     # Schemas Pydantic (Transcript, EditPlan, Cues, ProjectState)
-├── core/
-│   └── state_store.py            # SQLite (WAL): projetos, versões de EditPlan, checkpoints e render_jobs
-├── renderers/
-│   ├── base.py                   # Interface BaseVideoRenderer (Strategy Pattern)
-│   ├── factory.py                # Seleção automática Remotion / FFmpeg
-│   ├── media_server.py           # Servidor HTTP efêmero local com Range (206) e whitelist
-│   ├── remotion_renderer.py      # Orquestrador CLI Remotion + pré-processamento de voz + fallback
-│   └── ffmpeg_renderer.py        # Adapter FFmpeg legado / fallback
-├── remotion/                     # Subprojeto React/TypeScript (MainVideo, TerminalIntro, RpgIntro, Captions...)
-├── docs/architecture/
-│   └── system_design_v1.md       # RFC de arquitetura, RF/RNF, ADRs e roadmap da v1
+├── docs/
+│   ├── architecture/
+│   │   ├── system_design_v1.md   # RFC v1 (SQLite, Strategy Pattern, Remotion)
+│   │   └── system_design_v2.md   # RFC v2 (Staged Workflow, Exporters, Web Studio)
+│   └── reference/
+│       └── edit_plan_contract.md # Wiki completa do contrato JSON do EditPlan
 ├── transcriber.py                # Faster-Whisper (CUDA/CPU) via PCM WAV + numpy
-├── ai_director.py                # Google GenAI com cascata automática de Gemini Flash
+├── ai_director.py                # Google GenAI com cascata automática de Gemini Flash + escopo por etapa
 ├── subtitle_builder.py           # Remapeamento pós-corte, revisão ortográfica e geração .ass
 ├── video_engine.py               # Wrapper FFmpeg assíncrono (720p/4K, progresso, overlays, áudio)
 ├── drive_client.py               # Google Drive API v3 (OAuth 2.0, sync de pastas, upload 4K)
 ├── assets_manager.py             # Indexação e busca por relevância dos insumos (catalog.json)
-├── sync_assets.py                # CLI para autenticar no Drive e sincronizar suas pastas
-├── build_brand_kit.py            # Gerador opcional de kit inicial (fontes, telas, doodles, SFX, Lo-Fi)
-├── .env.example                  # Template de variáveis de ambiente
-├── assets_sources.example.json   # Template de pastas do Google Drive
-├── brand_presets.example.json    # Template de presets 16:9 e 9:16
-├── requirements.txt              # Dependências Python fixadas
 └── tests/                        # Suíte de testes unitários (pytest)
 ```
 
@@ -172,8 +171,24 @@ No Telegram, abra o bot e envie `/start`.
 
 ## Roadmap (Próximas Evoluções)
 
+- [x] **Edição em Etapas (*Staged Workflow*):** `/etapa` para editar em fases (`rough_cut`, `subtitles`, `pacing_audio`, `visual_polish`) preservando etapas já aprovadas (veja [`docs/architecture/system_design_v2.md`](docs/architecture/system_design_v2.md)).
+- [x] **Exportação Pluggable (`exporters/`):** `/exportar` com `CleanBundleExporter` (MP4 limpo + `.srt` + stems), `CapCutLocalDraftExporter` (`draft_content.json` write-only para CapCut Desktop Windows) e `CapCutCloudExporter` (pacote `stdraft` para `external_mcp`).
+- [x] **Web Studio em Tempo Real (`web_api.py` + `studio/`):** interface web responsiva para PC, tablet e celular na LAN (`STUDIO_HOST=0.0.0.0`, `STUDIO_ACCESS_TOKEN`) com `@remotion/player`, proxy 540p e edição clicando nas palavras da transcrição (`/studio`).
+- [ ] **Thumbnail Studio local:** aba no Web Studio para escolher frame `±1`, headline e exportar PNG `9:16` / `3:4` / `1:1`.
 - [ ] Fila de múltiplos vídeos enviados em lote.
 - [ ] Suporte a Split Screen (2–3 faixas) nativo para Shorts 9:16.
 - [ ] Cache inteligente e download sob demanda de insumos do Drive.
-- [ ] Interface web/painel local opcional para pré-visualizar e editar o `EditPlan` JSON.
 - [ ] Testes de integração end-to-end com vídeo sintético gerado via FFmpeg.
+
+### Rodar o Web Studio (PC, Tablet ou Celular no Wi-Fi de casa)
+
+```powershell
+# 1. Compilar o frontend (uma vez)
+npm --prefix apps/studio install
+npm --prefix apps/studio run build
+
+# 2. Subir o backend local do Studio (compartilha o mesmo SQLite com bot.py)
+python web_api.py
+```
+
+Depois, envie `/studio` no Telegram para receber o link autenticado da rede local (`http://<IP_LAN>:8765/?project=...&token=...`).
