@@ -79,15 +79,11 @@ class GoogleDriveClient:
     def is_configured(self) -> bool:
         return self.settings.google_drive_credentials_file.exists() or self.settings.google_drive_token_file.exists()
 
-    def authenticate(self, *, interactive: bool = True) -> Any:
-        """Autentica via OAuth 2.0 Desktop e retorna o recurso `drive` v3."""
-        if self._service is not None:
-            return self._service
-
+    def _load_credentials(self, *, interactive: bool = True) -> Any:
+        """Carrega ou renova credenciais OAuth 2.0 do Google Drive."""
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
         from google_auth_oauthlib.flow import InstalledAppFlow
-        from googleapiclient.discovery import build
 
         creds: Credentials | None = None
         token_path = self.settings.google_drive_token_file
@@ -118,6 +114,16 @@ class GoogleDriveClient:
             token_path.write_text(creds.to_json(), encoding="utf-8")
             logger.info("Token OAuth salvo em %s", token_path)
 
+        return creds
+
+    def authenticate(self, *, interactive: bool = True) -> Any:
+        """Autentica via OAuth 2.0 Desktop e retorna o recurso `drive` v3."""
+        if self._service is not None:
+            return self._service
+
+        from googleapiclient.discovery import build
+
+        creds = self._load_credentials(interactive=interactive)
         self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
         return self._service
 
@@ -382,28 +388,55 @@ class GoogleDriveClient:
         folder_name: str = "Studio_Uploads",
         remote_name: str | None = None,
     ) -> tuple[str, str]:
-        """Faz backup de um insumo enviado pelo Web Studio para a pasta `Studio_Uploads` no Drive."""
-        import mimetypes
-        from googleapiclient.http import MediaFileUpload
+        """Faz backup de um insumo enviado pelo Web Studio para a pasta `Studio_Uploads` no Drive.
 
-        service = self.authenticate(interactive=False)
-        folder_id = self._get_or_create_named_folder(folder_name)
-        mime, _ = mimetypes.guess_type(str(local_path))
-        media = MediaFileUpload(
-            str(local_path),
-            mimetype=mime or "application/octet-stream",
-            resumable=True,
+        Usa `AuthorizedSession` (requests/urllib3) em vez de `httplib2` para evitar
+        timeouts de IPv6 (`WinError 10060`) no Windows.
+        """
+        import json
+        import mimetypes
+        from google.auth.transport.requests import AuthorizedSession
+
+        creds = self._load_credentials(interactive=False)
+        session = AuthorizedSession(creds)
+        safe_folder = folder_name.replace("'", "\\'")
+        query = (
+            f"name = '{safe_folder}' and "
+            "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
         )
-        created = (
-            service.files()
-            .create(
-                body={"name": remote_name or local_path.name, "parents": [folder_id]},
-                media_body=media,
-                fields="id, webViewLink",
-                supportsAllDrives=True,
+        list_resp = session.get(
+            "https://www.googleapis.com/drive/v3/files",
+            params={"q": query, "spaces": "drive", "fields": "files(id,name)", "pageSize": 1},
+            timeout=25,
+        )
+        list_resp.raise_for_status()
+        found = list_resp.json().get("files", [])
+        if found:
+            folder_id = found[0]["id"]
+        else:
+            create_folder_resp = session.post(
+                "https://www.googleapis.com/drive/v3/files",
+                params={"fields": "id"},
+                json={"name": folder_name, "mimeType": "application/vnd.google-apps.folder"},
+                timeout=25,
             )
-            .execute()
-        )
+            create_folder_resp.raise_for_status()
+            folder_id = create_folder_resp.json()["id"]
+
+        mime, _ = mimetypes.guess_type(str(local_path))
+        metadata = {"name": remote_name or local_path.name, "parents": [folder_id]}
+        with local_path.open("rb") as fh:
+            upload_resp = session.post(
+                "https://www.googleapis.com/upload/drive/v3/files",
+                params={"uploadType": "multipart", "fields": "id,webViewLink", "supportsAllDrives": "true"},
+                files={
+                    "metadata": ("metadata", json.dumps(metadata), "application/json; charset=UTF-8"),
+                    "file": (local_path.name, fh, mime or "application/octet-stream"),
+                },
+                timeout=60,
+            )
+        upload_resp.raise_for_status()
+        created = upload_resp.json()
         file_id = created["id"]
         web_link = created.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
         logger.info("Asset '%s' salvo no Google Drive (%s): %s", local_path.name, folder_name, web_link)
