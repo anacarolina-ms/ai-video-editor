@@ -25,6 +25,16 @@ import { TerminalIntro } from "./components/TerminalIntro";
 import { Watermark } from "./components/Watermark";
 import { MainVideoProps } from "./types";
 
+const COLOR_GRADE_FILTERS: Record<string, string> = {
+  none: "none",
+  clean_lofi: "contrast(0.95) brightness(1.03) saturate(0.94) sepia(0.06)",
+  warm_film: "contrast(1.04) brightness(1.02) saturate(1.12) sepia(0.14)",
+  cool_editorial: "contrast(1.06) brightness(1.01) saturate(0.9) hue-rotate(-6deg)",
+  vibrant_pop: "contrast(1.08) brightness(1.03) saturate(1.24)",
+  moody_contrast: "contrast(1.18) brightness(0.94) saturate(0.86)",
+  bw_editorial: "grayscale(1) contrast(1.16) brightness(1.02)",
+};
+
 export const MainVideo: React.FC<MainVideoProps> = (props) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
@@ -72,10 +82,7 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         ? "right center"
         : "center center";
 
-  const videoFilter =
-    props.colorPreset === "clean_lofi"
-      ? "contrast(0.95) brightness(1.03) saturate(0.94) sepia(0.06)"
-      : "none";
+  const videoFilter = COLOR_GRADE_FILTERS[props.colorPreset] ?? "none";
 
   const introFrames = props.introCard.enabled
     ? Math.max(1, Math.round(props.introCard.durationSec * fps))
@@ -110,7 +117,11 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         {props.sourceVideoUrl &&
           props.segments.map((seg, idx) => {
             const from = Math.max(0, Math.round(seg.timelineStart * fps));
-            const segFrames = Math.max(1, Math.round(seg.duration * fps));
+            const nextSeg = props.segments[idx + 1];
+            const nextFrom = nextSeg
+              ? Math.max(from + 1, Math.round(nextSeg.timelineStart * fps))
+              : Math.max(from + 1, Math.round((seg.timelineStart + seg.duration) * fps));
+            const segFrames = Math.max(1, nextFrom - from);
             const startFrom = Math.max(0, Math.round(seg.sourceStart * fps));
             const endAt = Math.max(startFrom + 1, Math.round(seg.sourceEnd * fps));
 
@@ -119,6 +130,7 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
                 key={`seg-${idx}-${from}`}
                 from={from}
                 durationInFrames={segFrames}
+                premountFor={Math.min(8, Math.max(2, Math.round(fps * 0.25)))}
               >
                 <AnimatedVideoSegment
                   src={props.sourceVideoUrl}
@@ -176,6 +188,10 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
               cue={cue}
               durationFrames={dur}
               framedCard={activeFramedCard}
+              reserveCaptionAboveVideo={
+                Boolean(props.subtitles?.enabled) &&
+                props.subtitles?.style === "above_video_centered"
+              }
             />
           </Sequence>
         );
@@ -197,15 +213,22 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
       })}
 
       {/* 4. Audio tracks: polished voice + BGM + SFX + intro typing */}
-      {props.polishedAudioUrl && <Audio src={props.polishedAudioUrl} volume={1.0} />}
+      {props.polishedAudioUrl && (
+        <Audio src={props.polishedAudioUrl} volume={1.0} onError={() => undefined} />
+      )}
       {props.bgm && props.bgm.url && (
-        <Audio src={props.bgm.url} volume={props.bgm.volume} loop />
+        <Audio src={props.bgm.url} volume={props.bgm.volume} loop onError={() => undefined} />
       )}
       {props.sfxCues.map((sfx, idx) => {
         const from = Math.max(0, Math.round(sfx.startSec * fps));
+        if (from >= durationInFrames) return null;
+        const sfxDurFrames = Math.min(
+          durationInFrames - from,
+          Math.max(Math.round(fps * 0.6), Math.round((sfx.durationSec || 2.5) * fps))
+        );
         return (
-          <Sequence key={`sfx-${idx}-${from}`} from={from}>
-            <Audio src={sfx.url} volume={sfx.volume} />
+          <Sequence key={`sfx-${idx}-${from}`} from={from} durationInFrames={sfxDurFrames}>
+            <Audio src={sfx.url} volume={sfx.volume} onError={() => undefined} />
           </Sequence>
         );
       })}
@@ -256,6 +279,9 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
             durationFrames={watermarkDurationFrames}
             fontWeights={props.fontWeights}
           />
+          {props.watermarkAudioUrl && (
+            <Audio src={props.watermarkAudioUrl} volume={0.55} />
+          )}
         </Sequence>
       )}
 

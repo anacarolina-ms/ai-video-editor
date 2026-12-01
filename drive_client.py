@@ -79,15 +79,11 @@ class GoogleDriveClient:
     def is_configured(self) -> bool:
         return self.settings.google_drive_credentials_file.exists() or self.settings.google_drive_token_file.exists()
 
-    def authenticate(self, *, interactive: bool = True) -> Any:
-        """Autentica via OAuth 2.0 Desktop e retorna o recurso `drive` v3."""
-        if self._service is not None:
-            return self._service
-
+    def _load_credentials(self, *, interactive: bool = True) -> Any:
+        """Carrega ou renova credenciais OAuth 2.0 do Google Drive."""
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
         from google_auth_oauthlib.flow import InstalledAppFlow
-        from googleapiclient.discovery import build
 
         creds: Credentials | None = None
         token_path = self.settings.google_drive_token_file
@@ -118,7 +114,20 @@ class GoogleDriveClient:
             token_path.write_text(creds.to_json(), encoding="utf-8")
             logger.info("Token OAuth salvo em %s", token_path)
 
-        self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
+        return creds
+
+    def authenticate(self, *, interactive: bool = True) -> Any:
+        """Autentica via OAuth 2.0 Desktop e retorna o recurso `drive` v3."""
+        if self._service is not None:
+            return self._service
+
+        import httplib2
+        from google_auth_httplib2 import AuthorizedHttp
+        from googleapiclient.discovery import build
+
+        creds = self._load_credentials(interactive=interactive)
+        authed_http = AuthorizedHttp(creds, http=httplib2.Http(timeout=20))
+        self._service = build("drive", "v3", http=authed_http, cache_discovery=False)
         return self._service
 
     def get_folder_name(self, folder_id: str) -> str:
@@ -345,3 +354,93 @@ class GoogleDriveClient:
             remote_name=remote_name,
             progress_callback=progress_callback,
         )
+
+    def _get_or_create_named_folder(self, folder_name: str) -> str:
+        """Cria ou reutiliza uma pasta nomeada na raiz do Meu Drive."""
+        service = self.authenticate(interactive=False)
+        safe_name = folder_name.replace("'", "\\'")
+        query = (
+            f"name = '{safe_name}' and "
+            "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+        )
+        found = (
+            service.files()
+            .list(q=query, spaces="drive", fields="files(id,name)", pageSize=1)
+            .execute()
+            .get("files", [])
+        )
+        if found:
+            return found[0]["id"]
+        created = (
+            service.files()
+            .create(
+                body={
+                    "name": folder_name,
+                    "mimeType": "application/vnd.google-apps.folder",
+                },
+                fields="id",
+            )
+            .execute()
+        )
+        return created["id"]
+
+    def upload_studio_asset(
+        self,
+        local_path: Path,
+        *,
+        folder_name: str = "Studio_Uploads",
+        remote_name: str | None = None,
+    ) -> tuple[str, str]:
+        """Faz backup de um insumo enviado pelo Web Studio para a pasta `Studio_Uploads` no Drive.
+
+        Usa `AuthorizedSession` (requests/urllib3) em vez de `httplib2` para evitar
+        timeouts de IPv6 (`WinError 10060`) no Windows.
+        """
+        import json
+        import mimetypes
+        from google.auth.transport.requests import AuthorizedSession
+
+        creds = self._load_credentials(interactive=False)
+        session = AuthorizedSession(creds)
+        safe_folder = folder_name.replace("'", "\\'")
+        query = (
+            f"name = '{safe_folder}' and "
+            "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+        )
+        list_resp = session.get(
+            "https://www.googleapis.com/drive/v3/files",
+            params={"q": query, "spaces": "drive", "fields": "files(id,name)", "pageSize": 1},
+            timeout=25,
+        )
+        list_resp.raise_for_status()
+        found = list_resp.json().get("files", [])
+        if found:
+            folder_id = found[0]["id"]
+        else:
+            create_folder_resp = session.post(
+                "https://www.googleapis.com/drive/v3/files",
+                params={"fields": "id"},
+                json={"name": folder_name, "mimeType": "application/vnd.google-apps.folder"},
+                timeout=25,
+            )
+            create_folder_resp.raise_for_status()
+            folder_id = create_folder_resp.json()["id"]
+
+        mime, _ = mimetypes.guess_type(str(local_path))
+        metadata = {"name": remote_name or local_path.name, "parents": [folder_id]}
+        with local_path.open("rb") as fh:
+            upload_resp = session.post(
+                "https://www.googleapis.com/upload/drive/v3/files",
+                params={"uploadType": "multipart", "fields": "id,webViewLink", "supportsAllDrives": "true"},
+                files={
+                    "metadata": ("metadata", json.dumps(metadata), "application/json; charset=UTF-8"),
+                    "file": (local_path.name, fh, mime or "application/octet-stream"),
+                },
+                timeout=60,
+            )
+        upload_resp.raise_for_status()
+        created = upload_resp.json()
+        file_id = created["id"]
+        web_link = created.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
+        logger.info("Asset '%s' salvo no Google Drive (%s): %s", local_path.name, folder_name, web_link)
+        return file_id, web_link

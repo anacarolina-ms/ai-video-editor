@@ -1,0 +1,136 @@
+/* ==========================================================================
+   AI Video Editor Studio — Design System Tokens (Light & Dark)
+   Hierarquia oficial de cores:
+   - Base auxiliar: Branco (#FFFFFF) e Preto (#0C0D0A)
+   - 1ª prioridade (protagonista): Rosa Claro (#E89EB8)
+   - 2ª prioridade (destaque secundário / status): Verde Limão (#89F336)
+   - 3ª prioridade (apoio sutil): Verde Escuro (#3D4127)
+   ========================================================================== */
+
+:root {
+  /* Brand palette (em ordem de prioridade) */
+  --brand-black: #0c0d0a;
+  --brand-white: #ffffff;
+  --brand-pink: #e89eb8;
+  --brand-lime: #89f336;
+  --brand-olive: #3d4127;
+
+  /* Typography */
+  --font-sans: "Inter", "SF Pro Text", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Spacing scale (4px grid) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-pill: 9999px;
+
+  /* Touch target minimum (a11y) */
+  --touch-min: 44px;
+
+  /* Transitions */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+}
+
+/* Light theme (default) — Branco minimalista + Rosa Claro protagonista + toques de Verde Limão */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f4f4f2;
+  --bg-stage: #0c0d0a;
+
+  --text-primary: #0c0d0a;
+  --text-secondary: #3f403c;
+  --text-muted: #6c6d68;
+
+  --border-subtle: #e6e6e3;
+  --border-strong: #d1d1cc;
+
+  /* 1ª prioridade: Rosa Claro (#E89EB8) com texto preto (contraste > 8.5:1 AAA) */
+  --accent-primary-bg: var(--brand-pink);
+  --accent-primary-fg: var(--brand-black);
+  --accent-primary-hover: #df8aa8;
+
+  /* 2ª prioridade: Verde Limão (#89F336) com texto preto (contraste > 13.5:1 AAA) */
+  --accent-lime-bg: var(--brand-lime);
+  --accent-lime-fg: var(--brand-black);
+
+  /* Rosa suave para chips/estados secundários */
+  --accent-pink-bg: #fdf1f5;
+  --accent-pink-border: var(--brand-pink);
+  --accent-pink-fg: #541d32;
+
+  /* 3ª prioridade: Verde Escuro apenas como detalhe sutil */
+  --accent-olive-bg: #f1f2ec;
+  --accent-olive-fg: var(--brand-olive);
+  --accent-olive-border: rgba(61, 65, 39, 0.25);
+
+  --focus-ring: var(--brand-pink);
+  --shadow-sm: 0 1px 2px rgba(12, 13, 10, 0.04);
+  --shadow-md: 0 10px 28px rgba(12, 13, 10, 0.06);
+
+  --status-ok-bg: #f3fde9;
+  --status-ok-border: #76db28;
+  --status-ok-fg: #1b2f09;
+
+  --status-err-bg: #fdf0f4;
+  --status-err-border: var(--brand-pink);
+  --status-err-fg: #5c1430;
+}
+
+/* Dark theme — Preto profundo + Rosa Claro protagonista + toques de Verde Limão */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0b0b0a;
+  --bg-surface: #131312;
+  --bg-subtle: #1b1b19;
+  --bg-stage: #050504;
+
+  --text-primary: #ffffff;
+  --text-secondary: #cfcfc9;
+  --text-muted: #8f908a;
+
+  --border-subtle: #262623;
+  --border-strong: rgba(232, 158, 184, 0.45);
+
+  /* 1ª prioridade: Rosa Claro (#E89EB8) com texto preto */
+  --accent-primary-bg: var(--brand-pink);
+  --accent-primary-fg: var(--brand-black);
+  --accent-primary-hover: #f0b1c7;
+
+  /* 2ª prioridade: Verde Limão (#89F336) com texto preto */
+  --accent-lime-bg: var(--brand-lime);
+  --accent-lime-fg: var(--brand-black);
+
+  --accent-pink-bg: rgba(232, 158, 184, 0.16);
+  --accent-pink-border: var(--brand-pink);
+  --accent-pink-fg: var(--brand-pink);
+
+  /* 3ª prioridade: Verde Escuro sutil */
+  --accent-olive-bg: rgba(61, 65, 39, 0.4);
+  --accent-olive-fg: #d6dabf;
+  --accent-olive-border: rgba(61, 65, 39, 0.8);
+
+  --focus-ring: var(--brand-pink);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.5);
+
+  --status-ok-bg: rgba(137, 243, 54, 0.12);
+  --status-ok-border: rgba(137, 243, 54, 0.45);
+  --status-ok-fg: #d9f9be;
+
+  --status-err-bg: rgba(232, 158, 184, 0.14);
+  --status-err-border: var(--brand-pink);
+  --status-err-fg: #fce7ef;
+}

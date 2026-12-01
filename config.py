@@ -5,12 +5,17 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import socket
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
+PACKAGES_DIR = BASE_DIR / "packages"
+if str(PACKAGES_DIR) not in sys.path:
+    sys.path.insert(0, str(PACKAGES_DIR))
 load_dotenv(BASE_DIR / ".env")
 
 # Limites oficiais da Telegram Bot API padrão
@@ -51,6 +56,9 @@ class Settings:
     render_engine: str = "remotion"
     render_fallback_to_ffmpeg: bool = True
     remotion_concurrency: str = "50%"
+    studio_host: str = "127.0.0.1"
+    studio_port: int = 8765
+    studio_access_token: str = ""
 
     # Diretórios de trabalho
     base_dir: Path = BASE_DIR
@@ -59,6 +67,8 @@ class Settings:
     temp_previews_dir: Path = BASE_DIR / "temp" / "previews"
     temp_final_dir: Path = BASE_DIR / "temp" / "final"
     temp_projects_dir: Path = BASE_DIR / "temp" / "projects"
+    temp_proxies_dir: Path = BASE_DIR / "temp" / "proxies"
+    temp_exports_dir: Path = BASE_DIR / "temp" / "exports"
     assets_dir: Path = BASE_DIR / "assets"
     assets_sources_file: Path = BASE_DIR / "assets_sources.json"
 
@@ -70,9 +80,38 @@ class Settings:
             self.temp_previews_dir,
             self.temp_final_dir,
             self.temp_projects_dir,
+            self.temp_proxies_dir,
+            self.temp_exports_dir,
             self.assets_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
+
+    def studio_public_url(self, project_id: str | None = None) -> str:
+        """Retorna a URL acessível do Web Studio (detectando IP da LAN quando STUDIO_HOST=0.0.0.0)."""
+        host = self.studio_host
+        if host in {"0.0.0.0", "::", ""}:
+            host = detect_lan_ip()
+        base = f"http://{host}:{self.studio_port}"
+        if project_id:
+            base = f"{base}/?project={project_id}"
+            if self.studio_access_token:
+                base = f"{base}&token={self.studio_access_token}"
+        elif self.studio_access_token:
+            base = f"{base}/?token={self.studio_access_token}"
+        return base
+
+
+def detect_lan_ip() -> str:
+    """Descobre o IPv4 local da máquina na rede Wi-Fi/LAN sem depender de internet."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
 
 
 def load_settings(*, require_secrets: bool = True) -> Settings:
@@ -117,6 +156,9 @@ def load_settings(*, require_secrets: bool = True) -> Settings:
         render_engine=os.getenv("RENDER_ENGINE", "remotion").strip().lower() or "remotion",
         render_fallback_to_ffmpeg=_parse_bool(os.getenv("RENDER_FALLBACK_TO_FFMPEG"), default=True),
         remotion_concurrency=os.getenv("REMOTION_CONCURRENCY", "50%").strip() or "50%",
+        studio_host=os.getenv("STUDIO_HOST", "127.0.0.1").strip() or "127.0.0.1",
+        studio_port=int(os.getenv("STUDIO_PORT", "8765").strip() or "8765"),
+        studio_access_token=os.getenv("STUDIO_ACCESS_TOKEN", "").strip(),
         google_drive_credentials_file=(
             Path(cred_raw) if Path(cred_raw).is_absolute() else BASE_DIR / cred_raw
         ),

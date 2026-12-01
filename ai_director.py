@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from assets_manager import AssetsManager
 from config import Settings
 from core.audio_cut_refiner import is_hesitation_word
+from core.stage_workflow import EditStage, build_stage_prompt_directive, merge_stage_plan
 from models import EditPlan, Transcript, VideoMetadata
 
 logger = logging.getLogger(__name__)
@@ -170,6 +171,7 @@ REGRAS CRÍTICAS:
      * **SFX padrão ao surgir imagem/meme/GIF na tela**: sempre sincronize no MESMO `start` timestamp o SFX de **clique de mouse** `mouse-click` (`mouse-click.wav`, `volume_db` entre `-8` e `-6`), **NÃO** efeitos 8-bit (`sfx_8bit_*`), a menos que o usuário peça 8-bit explicitamente.
    - **Snap Zoom & Slow Push-in** via `camera_cues` (e/ou `segments[].camera_motion`):
      * Use `camera_cues` com `kind="snap_zoom"` (`target_scale=1.15`) em palavras-chave, piadas ou quebras de ritmo para dar dinamismo sem precisar cortar o áudio.
+     * **SFX padrão para `snap_zoom` / zoom de câmera**: sempre sincronize no MESMO `start` o SFX **`switch`** (`switch.wav`, `volume_db` entre `-10` e `-6`), **NÃO** `mouse-click` (que deve ser usado apenas para imagens, memes, GIFs e grades).
      * Use `camera_cues` com `kind="slow_push_in"` (`target_scale=1.05`) em trechos de explicação contínua, storytelling ou tomadas de setup.
    - **Janelas Retrô (OS / CLI)** via `retro_windows`:
      * Use para comentários irônicos, alertas técnicos, avisos de erro engraçados, dicas rápidas ou contexto estilo OS retrô sem depender de PNG externo!
@@ -252,6 +254,36 @@ _ORPHAN_TERM_RE = re.compile(
     r"\b(?:sozinho|avulso|solto|órfão|orfao)\b|sem\s+(?:efeito|imagem|visual|nada)\b",
     re.IGNORECASE,
 )
+
+
+_UI_AUTO_INSTRUCTION_PREFIXES = (
+    "ajuste no inspetor",
+    "ajuste manual no web studio",
+    "auto-save antes de",
+    "edição direta de json",
+    "cortes ajustados pela transcrição",
+    "cortes e correções ajustados pela transcrição",
+)
+
+
+def filter_editorial_instruction_history(
+    history: list[str] | None,
+    *,
+    max_items: int = 8,
+) -> list[str]:
+    """Mantém apenas instruções editoriais digitadas (Telegram ou Etapas IA), removendo ruído de saves da UI."""
+    if not history:
+        return []
+    kept: list[str] = []
+    for raw in history:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        low = cleaned.lower()
+        if low.startswith(_UI_AUTO_INSTRUCTION_PREFIXES):
+            continue
+        kept.append(cleaned)
+    return kept[-max_items:]
 
 
 def _requests_orphan_sfx_removal(instruction: str) -> bool:
@@ -378,8 +410,9 @@ class AIDirector:
         user_instruction: str,
         previous_plan: EditPlan | None = None,
         instruction_history: list[str] | None = None,
+        stage: EditStage = "full",
     ) -> EditPlan:
-        """Gera um `EditPlan` novo ou ajusta o plano anterior conforme pedido do usuário."""
+        """Gera um `EditPlan` novo ou ajusta o plano anterior conforme pedido do usuário (ou etapa)."""
         transcript_block = _format_transcript_for_prompt(transcript)
         catalog_block = self.assets_manager.get_prompt_catalog(query=user_instruction)
 
@@ -397,6 +430,10 @@ class AIDirector:
             catalog_block,
         ]
 
+        stage_directive = build_stage_prompt_directive(stage)
+        if stage_directive:
+            sections.extend(["", "## ESCOPO DA ETAPA ATUAL", stage_directive])
+
         if previous_plan is not None:
             sections.extend(
                 [
@@ -406,8 +443,9 @@ class AIDirector:
                 ]
             )
 
-        if instruction_history:
-            history_str = "\n".join(f"{i}. {item}" for i, item in enumerate(instruction_history, start=1))
+        filtered_history = filter_editorial_instruction_history(instruction_history)
+        if filtered_history:
+            history_str = "\n".join(f"{i}. {item}" for i, item in enumerate(filtered_history, start=1))
             sections.extend(["", "## HISTÓRICO DE INSTRUÇÕES ANTERIORES", history_str])
 
         sections.extend(
@@ -433,8 +471,22 @@ class AIDirector:
             except Exception as exc:
                 last_exc = exc
                 err_str = str(exc)
-                if any(code in err_str for code in ("503", "504", "429", "404", "UNAVAILABLE", "DEADLINE_EXCEEDED", "NOT_FOUND")):
-                    logger.warning("Modelo %s indisponível/lento (%s); tentando próximo da cascata...", model_name, err_str[:120])
+                err_name = type(exc).__name__
+                is_transient = (
+                    "Timeout" in err_name
+                    or "timed out" in err_str.lower()
+                    or any(
+                        code in err_str
+                        for code in ("503", "504", "429", "404", "UNAVAILABLE", "DEADLINE_EXCEEDED", "NOT_FOUND")
+                    )
+                )
+                if is_transient:
+                    logger.warning(
+                        "Modelo %s indisponível/lento (%s: %s); tentando próximo da cascata...",
+                        model_name,
+                        err_name,
+                        err_str[:120],
+                    )
                     continue
                 raise
 
@@ -478,11 +530,18 @@ class AIDirector:
             video_duration=metadata.duration,
             valid_asset_ids=self.assets_manager.valid_asset_ids(),
         )
-        sanitized = prune_orphaned_sfx(
-            sanitized,
-            previous_plan=previous_plan,
-            user_instruction=user_instruction,
-        )
+        if stage != "full":
+            sanitized = merge_stage_plan(previous_plan, sanitized, stage)
+            sanitized = sanitized.sanitized(
+                video_duration=metadata.duration,
+                valid_asset_ids=self.assets_manager.valid_asset_ids(),
+            )
+        if stage != "pacing_audio":
+            sanitized = prune_orphaned_sfx(
+                sanitized,
+                previous_plan=previous_plan,
+                user_instruction=user_instruction,
+            )
         logger.debug("=== EDIT PLAN SANITIZADO ===\n%s\n=== FIM DO EDIT PLAN ===", sanitized.model_dump_json(indent=2))
         return sanitized
 
@@ -494,6 +553,7 @@ class AIDirector:
         user_instruction: str,
         previous_plan: EditPlan | None = None,
         instruction_history: list[str] | None = None,
+        stage: EditStage = "full",
     ) -> EditPlan:
         return await asyncio.to_thread(
             self.create_edit_plan,
@@ -502,4 +562,5 @@ class AIDirector:
             user_instruction=user_instruction,
             previous_plan=previous_plan,
             instruction_history=instruction_history,
+            stage=stage,
         )

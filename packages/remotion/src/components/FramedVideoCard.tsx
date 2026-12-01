@@ -86,10 +86,11 @@ export function computeFramedCardBounds(
 ): FramedCardBounds {
   const isVertical = height > width;
   const aspect = config.cardAspect ?? "portrait_card";
-  const widthRatio = Math.min(
-    1.0,
-    Math.max(0.65, config.cardWidthRatio || DEFAULT_WIDTH_RATIO[aspect])
-  );
+  const rawWidthRatio =
+    aspect === "widescreen_16x9"
+      ? 1.0
+      : config.cardWidthRatio || DEFAULT_WIDTH_RATIO[aspect];
+  const widthRatio = Math.min(1.0, Math.max(0.65, rawWidthRatio));
   const cardWidth = Math.round(width * widthRatio);
 
   if (aspect === "bottom_3x4") {

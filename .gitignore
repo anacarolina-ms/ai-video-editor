@@ -18,9 +18,11 @@ temp/
 assets/
 *.log
 
-# Remotion / Node.js
+# Remotion / Node.js / Web Studio (Monorepo Modular)
 .remotion/
-remotion/node_modules/
-remotion/.remotion/
-remotion/out/
-remotion/build/
+packages/remotion/node_modules/
+packages/remotion/.remotion/
+packages/remotion/out/
+packages/remotion/build/
+apps/studio/node_modules/
+apps/studio/dist/

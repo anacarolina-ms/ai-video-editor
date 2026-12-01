@@ -8,8 +8,23 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-AccentColor = Literal["blue", "pink", "orange", "purple", "white", "yellow"]
+AccentColor = Literal[
+    "blue",
+    "pink",
+    "soft_pink",
+    "lime",
+    "olive",
+    "orange",
+    "purple",
+    "white",
+    "yellow",
+]
 FramedCardBackdropPreset = Literal[
+    "soft_pink",
+    "lime",
+    "olive",
+    "white",
+    "black",
     "hot_pink",
     "magenta",
     "electric_purple",
@@ -20,6 +35,11 @@ FramedCardBackdropPreset = Literal[
     "charcoal",
 ]
 FRAMED_CARD_BACKDROP_HEX: dict[str, str] = {
+    "soft_pink": "#E89EB8",
+    "lime": "#89F336",
+    "olive": "#3D4127",
+    "white": "#FFFFFF",
+    "black": "#000000",
     "hot_pink": "#FF007F",
     "magenta": "#E1007A",
     "electric_purple": "#7B2CBF",
@@ -128,7 +148,14 @@ class SubtitleReplacement(BaseModel):
     correct: str = Field(min_length=1, description="Forma ortográfica correta em português ou inglês.")
 
 
-SubtitleStyle = Literal["reels_yellow", "reels_white", "minimal_bottom", "word_by_word_thin", "none"]
+SubtitleStyle = Literal[
+    "reels_yellow",
+    "reels_white",
+    "minimal_bottom",
+    "word_by_word_thin",
+    "above_video_centered",
+    "none",
+]
 SubtitleTextCase = Literal["default", "uppercase", "lowercase", "sentence"]
 
 
@@ -222,12 +249,28 @@ class FramingConfig(BaseModel):
     )
 
 
-class ColorGradeConfig(BaseModel):
-    """Color grading e textura analógica via FFmpeg."""
+ColorGradePreset = Literal[
+    "none",
+    "clean_lofi",
+    "warm_film",
+    "cool_editorial",
+    "vibrant_pop",
+    "moody_contrast",
+    "bw_editorial",
+]
 
-    preset: Literal["none", "clean_lofi"] = Field(
+
+class ColorGradeConfig(BaseModel):
+    """Color grading e textura analógica via Remotion/FFmpeg."""
+
+    preset: ColorGradePreset = Field(
         default="none",
-        description="clean_lofi aplica contraste médio suave, pretos levantados (faded blacks) e estética orgânica.",
+        description=(
+            "Preset de cor: none (original), clean_lofi (contraste suave e orgânico), "
+            "warm_film (tons quentes estilo Kodak), cool_editorial (azulado limpo moderno), "
+            "vibrant_pop (cores vivas para Reels), moody_contrast (cinematográfico escuro) "
+            "ou bw_editorial (preto e branco de alto contraste)."
+        ),
     )
     film_grain_35mm: bool = Field(
         default=False,
@@ -322,8 +365,12 @@ class IntroCardConfig(BaseModel):
         description="Duração total da janela de abertura sobre o início do vídeo em segundos.",
     )
     show_watermark: bool = Field(
-        default=True,
-        description="Se true, exibe a assinatura configurada em WATERMARK_TEXT no canto esquerdo por ~3s após a intro.",
+        default=False,
+        description="Se true, exibe a assinatura configurada em WATERMARK_TEXT com efeito sonoro sincronizado.",
+    )
+    watermark_sfx_asset_id: str | None = Field(
+        default=None,
+        description="ID opcional de SFX do catálogo tocado na entrada da assinatura (padrão: blip/chime retrô do catálogo).",
     )
 
 
@@ -392,6 +439,18 @@ class VisualAssetCue(BaseModel):
         ge=0.1,
         le=1.0,
         description="Largura relativa à tela quando position != fullscreen.",
+    )
+    x: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Posição horizontal normalizada (0.0 esquerda a 1.0 direita) quando posicionado livremente no Preview.",
+    )
+    y: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Posição vertical normalizada (0.0 topo a 1.0 base) quando posicionado livremente no Preview.",
     )
     opacity: float = Field(default=1.0, ge=0.1, le=1.0)
     chroma_key: str | None = Field(
@@ -983,6 +1042,7 @@ class ProjectState(BaseModel):
     transcript: Transcript
     current_plan: EditPlan | None = None
     latest_preview_path: str | None = None
+    proxy_video_path: str | None = None
     instruction_history: list[str] = Field(default_factory=list)
 
     def save(self, path: Path) -> None:

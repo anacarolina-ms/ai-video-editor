@@ -88,6 +88,26 @@ def _find_keyboard_typing_wav(assets_manager: AssetsManager, assets_dir: Path) -
     return None
 
 
+def _find_watermark_sfx(assets_manager: AssetsManager, explicit_asset_id: str | None = None) -> Path | None:
+    """Resolve o SFX sincronizado com a entrada do watermark (explícito ou assinatura retrô padrão)."""
+    candidates = [
+        explicit_asset_id,
+        "sfx_8bit_gameboy_confirm",
+        "sfx_8bit_coin_chime",
+        "sfx_8bit_menu_blip",
+        "whoosh",
+    ]
+    for name in candidates:
+        if not name:
+            continue
+        asset_id = assets_manager.resolve_asset_id(name)
+        if asset_id:
+            resolved = assets_manager.resolve_asset_path(asset_id)
+            if resolved is not None and resolved.is_file():
+                return resolved
+    return None
+
+
 def compute_remotion_canvas(
     metadata: VideoMetadata,
     aspect_ratio: str,
@@ -201,6 +221,8 @@ def _build_visual_cues_props(
                 "endSec": round(min(total_duration, max(cue.start + 0.2, cue.end)), 3),
                 "mode": _VISUAL_POSITION_TO_MODE.get(cue.position, "center_overlay"),
                 "scale": cue.scale_ratio,
+                "x": cue.x,
+                "y": cue.y,
                 "opacity": cue.opacity,
                 "borderStyle": cue.border_style,
                 "animatePop": cue.animate_pop,
@@ -266,10 +288,17 @@ def _build_audio_props(
         if audio_cue.kind == "bgm" and bgm_prop is None:
             bgm_prop = {"url": server.register(audio_path), "volume": linear_vol}
         else:
+            asset_item = assets_manager.get_asset(audio_cue.asset_id)
+            raw_dur = (
+                (audio_cue.end - audio_cue.start)
+                if audio_cue.end is not None and audio_cue.end > audio_cue.start
+                else (asset_item.duration if asset_item and asset_item.duration else 2.5)
+            )
             sfx_props.append(
                 {
                     "url": server.register(audio_path),
                     "startSec": round(audio_cue.start, 3),
+                    "durationSec": round(min(10.0, max(0.5, float(raw_dur) + 0.35)), 3),
                     "volume": linear_vol,
                 }
             )
@@ -409,8 +438,13 @@ def build_remotion_props(
     # 7. Fontes locais (lê pesos reais da tabela OS/2 de cada TTF/OTF)
     fonts_props, font_weights_map = discover_brand_fonts(settings.assets_dir, server.register)
     wm_raw = request.watermark_text or settings.watermark_text
-    # Exibe a assinatura configurada sempre que houver intro ativa ou show_watermark=True
-    watermark_text = wm_raw if (plan.intro_card.show_watermark or plan.intro_card.enabled) else ""
+    # Exibe a assinatura configurada apenas quando a toggle `show_watermark` estiver ativa
+    watermark_text = wm_raw if plan.intro_card.show_watermark else ""
+    watermark_sfx_path = (
+        _find_watermark_sfx(assets_manager, plan.intro_card.watermark_sfx_asset_id)
+        if watermark_text.strip()
+        else None
+    )
 
     props: dict[str, Any] = {
         "width": width,
@@ -493,6 +527,8 @@ def build_remotion_props(
         props["polishedAudioUrl"] = server.register(polished_audio_path)
     if keyboard_typing_url is not None:
         props["keyboardTypingAudioUrl"] = keyboard_typing_url
+    if watermark_sfx_path is not None:
+        props["watermarkAudioUrl"] = server.register(watermark_sfx_path)
     if bgm_prop is not None:
         props["bgm"] = bgm_prop
 
@@ -513,7 +549,7 @@ class RemotionRenderer(BaseVideoRenderer):
         self._settings = settings
         self._assets_manager = assets_manager
         self._fallback_renderer = fallback_renderer
-        self._remotion_dir = settings.base_dir / "remotion"
+        self._remotion_dir = settings.base_dir / "packages" / "remotion"
 
     def is_available(self) -> bool:
         return (

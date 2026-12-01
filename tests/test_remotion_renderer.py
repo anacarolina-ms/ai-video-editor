@@ -156,7 +156,7 @@ def test_build_remotion_props_remaps_words_and_alternates_zoom(tmp_path: Path) -
         framing=FramingConfig(aspect_ratio="9:16", alternate_cut_zoom=True),
         subtitles=SubtitleConfig(enabled=True, style="reels_yellow", accent_color="pink"),
         subtitle_replacements=[SubtitleReplacement(wrong="remocao", correct="Remotion")],
-        intro_card=IntroCardConfig(enabled=True, style="terminal_dark", text="hello world"),
+        intro_card=IntroCardConfig(enabled=True, style="terminal_dark", text="hello world", show_watermark=True),
         motion_cues=[
             MotionGraphicCue(
                 kind="doodle_arrow_curved",
