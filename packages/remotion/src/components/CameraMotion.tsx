@@ -80,6 +80,8 @@ export const AnimatedVideoSegment: React.FC<AnimatedVideoSegmentProps> = ({
         startFrom={startFrom}
         endAt={endAt}
         muted={muted}
+        pauseWhenBuffering
+        onError={() => undefined}
         style={{
           width: "100%",
           height: "100%",

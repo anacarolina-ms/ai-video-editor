@@ -275,15 +275,30 @@ export const AnimatedCaptions: React.FC<AnimatedCaptionsProps> = ({
 
   const accentHex = BRAND_PALETTE[effective.accentColor] || BRAND_PALETTE.pink;
   const isMinimal = effective.style === "minimal_bottom";
+  const isReelsWhite = effective.style === "reels_white";
+  const isAboveVideo = effective.style === "above_video_centered";
 
   const baseFontSize = isVertical
     ? isMinimal
       ? 42
-      : 64
+      : isAboveVideo
+        ? 56
+        : 64
     : isMinimal
       ? 46
       : 58;
   const fontSize = Math.round(baseFontSize * (effective.fontScale || 1.0));
+
+  // Para `above_video_centered`, ancora a legenda logo acima da borda superior do card/vídeo 3:4
+  // (crescendo para cima em múltiplas linhas, sempre próxima do vídeo e centralizada).
+  const aboveVideoBottomOffset =
+    isAboveVideo && framedCard?.enabled
+      ? (() => {
+          const { cardTop } = computeFramedCardBounds(framedCard, width, height);
+          const gapPx = Math.round(height * 0.024);
+          return Math.max(gapPx, height - cardTop + gapPx);
+        })()
+      : null;
 
   const bottomOffset = framedCardActive
     ? isVertical
@@ -297,11 +312,17 @@ export const AnimatedCaptions: React.FC<AnimatedCaptionsProps> = ({
       ? Math.round(height * 0.19)
       : Math.round(height * 0.085);
 
+  const useDarkTextOnLightCard =
+    isAboveVideo && Boolean(framedCard?.enabled) && framedCard?.textColor === "black";
+  const baseTextColor = useDarkTextOnLightCard ? "#111114" : "#FFFFFF";
+
   const textShadow = effective.outline
     ? "0 3px 0 #000, 0 -3px 0 #000, 3px 0 0 #000, -3px 0 0 #000, 2px 2px 0 #000, -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000"
-    : isMinimal
-      ? "0 4px 12px rgba(0, 0, 0, 0.42)"
-      : "0 4px 16px rgba(0, 0, 0, 0.35)";
+    : useDarkTextOnLightCard
+      ? "none"
+      : isMinimal
+        ? "0 4px 12px rgba(0, 0, 0, 0.42)"
+        : "0 4px 16px rgba(0, 0, 0, 0.35)";
 
   return (
     <div
@@ -309,7 +330,11 @@ export const AnimatedCaptions: React.FC<AnimatedCaptionsProps> = ({
         position: "absolute",
         left: 0,
         right: 0,
-        bottom: bottomOffset,
+        ...(aboveVideoBottomOffset !== null
+          ? { bottom: aboveVideoBottomOffset }
+          : isAboveVideo
+            ? { top: Math.round(height * 0.16) }
+            : { bottom: bottomOffset }),
         display: "flex",
         justifyContent: "center",
         paddingLeft: isVertical ? 64 : 140,
@@ -339,6 +364,7 @@ export const AnimatedCaptions: React.FC<AnimatedCaptionsProps> = ({
       >
         {activePage.words.map((word, idx) => {
           const isActive =
+            !isReelsWhite &&
             effective.highlightActiveWord &&
             currentTimeMs >= word.startMs &&
             currentTimeMs <= word.endMs + 60;
@@ -364,9 +390,13 @@ export const AnimatedCaptions: React.FC<AnimatedCaptionsProps> = ({
               key={`${word.startMs}-${idx}`}
               style={{
                 display: "inline-block",
-                color: isActive ? accentHex : "#FFFFFF",
+                color: isReelsWhite
+                  ? baseTextColor
+                  : isActive
+                    ? accentHex
+                    : baseTextColor,
                 textShadow,
-                transform: `scale(${scale})`,
+                transform: isReelsWhite ? "none" : `scale(${scale})`,
                 transformOrigin: "center bottom",
                 whiteSpace: "pre-wrap",
               }}

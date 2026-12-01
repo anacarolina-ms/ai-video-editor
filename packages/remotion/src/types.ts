@@ -1,6 +1,9 @@
 export type AccentColorName =
   | "blue"
   | "pink"
+  | "soft_pink"
+  | "lime"
+  | "olive"
   | "orange"
   | "purple"
   | "white"
@@ -9,11 +12,23 @@ export type AccentColorName =
 export const BRAND_PALETTE: Record<AccentColorName, string> = {
   blue: "#4CC9F0",
   pink: "#FF6EC7",
+  soft_pink: "#E89EB8",
+  lime: "#89F336",
+  olive: "#3D4127",
   orange: "#FF9F43",
   purple: "#B388FF",
   white: "#FFFFFF",
   yellow: "#FFE15D",
 };
+
+export type ColorGradePreset =
+  | "none"
+  | "clean_lofi"
+  | "warm_film"
+  | "cool_editorial"
+  | "vibrant_pop"
+  | "moody_contrast"
+  | "bw_editorial";
 
 export type CameraMotionType = "none" | "snap_zoom" | "slow_push_in";
 
@@ -49,6 +64,7 @@ export type SubtitleStyleName =
   | "reels_white"
   | "minimal_bottom"
   | "word_by_word_thin"
+  | "above_video_centered"
   | "none";
 
 export type SubtitleTextCase = "default" | "uppercase" | "lowercase" | "sentence";
@@ -128,6 +144,8 @@ export interface VisualCueProp {
   endSec: number;
   mode: VisualCueMode;
   scale: number;
+  x?: number | null;
+  y?: number | null;
   opacity?: number;
   borderStyle?: "none" | "white_rounded" | "glass" | "collage_sticker";
   animatePop?: boolean;
@@ -225,6 +243,7 @@ export interface MotionCueProp {
 export interface AudioCueProp {
   url: string;
   startSec: number;
+  durationSec?: number;
   volume: number;
 }
 
@@ -252,7 +271,7 @@ export type MainVideoProps = {
   globalZoom: number;
 
   /** Color grade & analog grain settings. */
-  colorPreset: "none" | "clean_lofi";
+  colorPreset: ColorGradePreset;
   filmGrain35mm: boolean;
 
   /** Ordered timeline segments from the source video. */
@@ -269,6 +288,8 @@ export type MainVideoProps = {
 
   /** Short watermark shown after intro in VT323. */
   watermarkText: string;
+  /** Optional SFX synced with watermark entrance. */
+  watermarkAudioUrl?: string;
 
   /** Kinetic impact words & stylized text overlays. */
   textOverlays: TextOverlayProp[];

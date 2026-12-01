@@ -14,6 +14,7 @@ interface FloatingOverlayProps {
   cue: VisualCueProp;
   durationFrames: number;
   framedCard?: FramedCardLayoutProp;
+  reserveCaptionAboveVideo?: boolean;
 }
 
 interface OverlayLayout {
@@ -26,7 +27,8 @@ function resolveOverlayLayout(
   cue: VisualCueProp,
   width: number,
   height: number,
-  framedCard?: FramedCardLayoutProp
+  framedCard?: FramedCardLayoutProp,
+  reserveCaptionAboveVideo = false
 ): OverlayLayout {
   const isVertical = height > width;
   const marginX = isVertical ? 32 : 48;
@@ -40,6 +42,23 @@ function resolveOverlayLayout(
     display: "flex",
     pointerEvents: "none",
   };
+
+  if (typeof cue.x === "number" && typeof cue.y === "number") {
+    const maxBoxW = Math.round(width * Math.min(0.95, Math.max(0.12, cue.scale || 0.45)));
+    const maxBoxH = Math.round(height * Math.min(0.85, Math.max(0.15, (cue.scale || 0.45) * 1.15)));
+    return {
+      maxBoxW,
+      maxBoxH,
+      anchorStyle: {
+        ...baseAnchor,
+        left: Math.round(width * cue.x),
+        top: Math.round(height * cue.y),
+        transform: "translate(-50%, -50%)",
+        alignItems: "center",
+        justifyContent: "center",
+      },
+    };
+  }
 
   if (cue.mode.startsWith("pip_")) {
     const maxBoxW = Math.round(width * Math.min(0.45, Math.max(0.22, cue.scale || 0.38)));
@@ -83,8 +102,12 @@ function resolveOverlayLayout(
     const maxBoxW = Math.round(width * Math.min(0.76, Math.max(0.3, cue.scale || 0.56)));
     if (framedCard?.enabled) {
       const { cardTop, cardBottom } = computeFramedCardBounds(framedCard, width, height);
+      const aboveOffset =
+        isAbove && reserveCaptionAboveVideo
+          ? Math.round(height * (isVertical ? 0.115 : 0.14))
+          : cardGap;
       const maxBoxH = isAbove
-        ? Math.max(160, cardTop - cardGap - 44)
+        ? Math.max(120, cardTop - aboveOffset - 32)
         : Math.max(160, height - cardBottom - cardGap - 44);
       return {
         maxBoxW,
@@ -93,7 +116,7 @@ function resolveOverlayLayout(
           ...baseAnchor,
           left: 0,
           right: 0,
-          ...(isAbove ? { bottom: height - cardTop + cardGap } : { top: cardBottom + cardGap }),
+          ...(isAbove ? { bottom: height - cardTop + aboveOffset } : { top: cardBottom + cardGap }),
           alignItems: isAbove ? "flex-end" : "flex-start",
           justifyContent: "center",
         },
@@ -146,6 +169,7 @@ export const FloatingOverlay: React.FC<FloatingOverlayProps> = ({
   cue,
   durationFrames,
   framedCard,
+  reserveCaptionAboveVideo = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -189,9 +213,9 @@ export const FloatingOverlay: React.FC<FloatingOverlayProps> = ({
     return (
       <div style={{ position: "absolute", inset: 0, pointerEvents: "none", opacity: opacityAnim }}>
         {cue.kind === "video" ? (
-          <OffthreadVideo src={cue.url} muted style={fullStyle} />
+          <OffthreadVideo src={cue.url} muted style={fullStyle} onError={() => undefined} />
         ) : (
-          <Img src={cue.url} style={fullStyle} />
+          <Img src={cue.url} style={fullStyle} onError={() => undefined} />
         )}
       </div>
     );
@@ -201,7 +225,8 @@ export const FloatingOverlay: React.FC<FloatingOverlayProps> = ({
     cue,
     width,
     height,
-    framedCard
+    framedCard,
+    reserveCaptionAboveVideo
   );
 
   let frameStyle: React.CSSProperties = {
@@ -255,9 +280,9 @@ export const FloatingOverlay: React.FC<FloatingOverlayProps> = ({
     <div style={anchorStyle}>
       <div style={frameStyle}>
         {cue.kind === "video" ? (
-          <OffthreadVideo src={cue.url} muted style={mediaStyle} />
+          <OffthreadVideo src={cue.url} muted style={mediaStyle} onError={() => undefined} />
         ) : (
-          <Img src={cue.url} style={mediaStyle} />
+          <Img src={cue.url} style={mediaStyle} onError={() => undefined} />
         )}
       </div>
     </div>
