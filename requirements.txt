@@ -10,3 +10,6 @@ google-auth-oauthlib==1.2.1
 pillow==11.1.0
 pytest==8.3.5
 pytest-asyncio==0.25.3
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+python-multipart==0.0.20

@@ -66,6 +66,7 @@ class StateStore:
                     stage TEXT NOT NULL DEFAULT 'TRANSCRIBED',
                     latest_preview_path TEXT,
                     final_4k_path TEXT,
+                    proxy_video_path TEXT,
                     active INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -80,6 +81,7 @@ class StateStore:
                     version INTEGER NOT NULL,
                     instruction TEXT NOT NULL,
                     plan_json TEXT NOT NULL,
+                    stage TEXT NOT NULL DEFAULT 'full',
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
                 );
@@ -101,6 +103,18 @@ class StateStore:
                 );
                 """
             )
+            self._migrate_schema(conn)
+
+    @staticmethod
+    def _migrate_schema(conn: sqlite3.Connection) -> None:
+        """Migração idempotente para bancos SQLite criados na v1."""
+        proj_cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
+        if "proxy_video_path" not in proj_cols:
+            conn.execute("ALTER TABLE projects ADD COLUMN proxy_video_path TEXT")
+
+        plan_cols = {row["name"] for row in conn.execute("PRAGMA table_info(plan_versions)").fetchall()}
+        if "stage" not in plan_cols:
+            conn.execute("ALTER TABLE plan_versions ADD COLUMN stage TEXT NOT NULL DEFAULT 'full'")
 
     # ------------------------------------------------------------------
     # Projetos e checkpoints
@@ -179,8 +193,68 @@ class StateStore:
             transcript=Transcript.model_validate_json(row["transcript_json"]),
             current_plan=current_plan,
             latest_preview_path=row["latest_preview_path"],
+            proxy_video_path=row["proxy_video_path"],
             instruction_history=history,
         )
+
+    def get_project_by_id(self, project_id: str) -> ProjectState | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM projects WHERE project_id = ? LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            if not row:
+                return None
+
+            plans = conn.execute(
+                """
+                SELECT instruction, plan_json FROM plan_versions
+                WHERE project_id = ?
+                ORDER BY version ASC
+                """,
+                (row["project_id"],),
+            ).fetchall()
+
+        current_plan = EditPlan.model_validate_json(plans[-1]["plan_json"]) if plans else None
+        history = [r["instruction"] for r in plans]
+
+        return ProjectState(
+            project_id=row["project_id"],
+            user_id=row["user_id"],
+            raw_video_path=row["raw_video_path"],
+            metadata=VideoMetadata.model_validate_json(row["metadata_json"]),
+            transcript=Transcript.model_validate_json(row["transcript_json"]),
+            current_plan=current_plan,
+            latest_preview_path=row["latest_preview_path"],
+            proxy_video_path=row["proxy_video_path"],
+            instruction_history=history,
+        )
+
+    def list_recent_projects(self, limit: int = 20, *, include_cancelled: bool = False) -> list[dict[str, object]]:
+        where_clause = "" if include_cancelled else "WHERE p.stage != 'CANCELLED'"
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT p.project_id, p.user_id, p.raw_video_path, p.stage, p.active,
+                       p.latest_preview_path, p.final_4k_path, p.proxy_video_path,
+                       p.created_at, p.updated_at,
+                       (SELECT COUNT(*) FROM plan_versions pv WHERE pv.project_id = p.project_id) AS version_count
+                FROM projects p
+                {where_clause}
+                ORDER BY p.active DESC, p.updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_proxy_path(self, project_id: str, proxy_video_path: str) -> None:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE projects SET proxy_video_path = ?, updated_at = ? WHERE project_id = ?",
+                (proxy_video_path, now, project_id),
+            )
 
     def update_checkpoint(
         self,
@@ -229,7 +303,14 @@ class StateStore:
     # Versionamento de EditPlan (suporte a /desfazer)
     # ------------------------------------------------------------------
 
-    def save_plan_version(self, project_id: str, instruction: str, plan: EditPlan) -> int:
+    def save_plan_version(
+        self,
+        project_id: str,
+        instruction: str,
+        plan: EditPlan,
+        *,
+        stage: str = "full",
+    ) -> int:
         now = _utc_now()
         with self._connect() as conn:
             row = conn.execute(
@@ -239,13 +320,26 @@ class StateStore:
             next_v = int(row["max_v"]) + 1
             conn.execute(
                 """
-                INSERT INTO plan_versions (project_id, version, instruction, plan_json, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO plan_versions (project_id, version, instruction, plan_json, stage, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (project_id, next_v, instruction, plan.model_dump_json(), now),
+                (project_id, next_v, instruction, plan.model_dump_json(), stage, now),
             )
             conn.execute("UPDATE projects SET updated_at = ? WHERE project_id = ?", (now, project_id))
             return next_v
+
+    def list_plan_versions(self, project_id: str) -> list[dict[str, object]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT version, instruction, stage, created_at
+                FROM plan_versions
+                WHERE project_id = ?
+                ORDER BY version ASC
+                """,
+                (project_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def undo_last_plan_version(self, project_id: str) -> tuple[int, EditPlan] | None:
         """Remove a última versão do EditPlan e retorna (versão_anterior, EditPlan) se existir."""

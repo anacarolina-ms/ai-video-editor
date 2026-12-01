@@ -345,3 +345,66 @@ class GoogleDriveClient:
             remote_name=remote_name,
             progress_callback=progress_callback,
         )
+
+    def _get_or_create_named_folder(self, folder_name: str) -> str:
+        """Cria ou reutiliza uma pasta nomeada na raiz do Meu Drive."""
+        service = self.authenticate(interactive=False)
+        safe_name = folder_name.replace("'", "\\'")
+        query = (
+            f"name = '{safe_name}' and "
+            "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+        )
+        found = (
+            service.files()
+            .list(q=query, spaces="drive", fields="files(id,name)", pageSize=1)
+            .execute()
+            .get("files", [])
+        )
+        if found:
+            return found[0]["id"]
+        created = (
+            service.files()
+            .create(
+                body={
+                    "name": folder_name,
+                    "mimeType": "application/vnd.google-apps.folder",
+                },
+                fields="id",
+            )
+            .execute()
+        )
+        return created["id"]
+
+    def upload_studio_asset(
+        self,
+        local_path: Path,
+        *,
+        folder_name: str = "Studio_Uploads",
+        remote_name: str | None = None,
+    ) -> tuple[str, str]:
+        """Faz backup de um insumo enviado pelo Web Studio para a pasta `Studio_Uploads` no Drive."""
+        import mimetypes
+        from googleapiclient.http import MediaFileUpload
+
+        service = self.authenticate(interactive=False)
+        folder_id = self._get_or_create_named_folder(folder_name)
+        mime, _ = mimetypes.guess_type(str(local_path))
+        media = MediaFileUpload(
+            str(local_path),
+            mimetype=mime or "application/octet-stream",
+            resumable=True,
+        )
+        created = (
+            service.files()
+            .create(
+                body={"name": remote_name or local_path.name, "parents": [folder_id]},
+                media_body=media,
+                fields="id, webViewLink",
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
+        file_id = created["id"]
+        web_link = created.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
+        logger.info("Asset '%s' salvo no Google Drive (%s): %s", local_path.name, folder_name, web_link)
+        return file_id, web_link

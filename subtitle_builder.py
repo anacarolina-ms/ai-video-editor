@@ -30,12 +30,15 @@ from models import (
 
 # Formato ASS: &HAABBGGRR (alpha=00 totalmente opaco)
 ACCENT_ASS_COLORS: dict[AccentColor, str] = {
-    "blue": "&H00F0C94C",    # #4CC9F0 (azul LED RGB)
-    "pink": "&H00C76EFF",    # #FF6EC7 (rosa LED RGB)
-    "orange": "&H00439FFF",  # #FF9F43 (laranja lâmpada solarizada)
-    "purple": "&H00FF88B3",  # #B388FF (roxo neon suave)
-    "white": "&H00FFFFFF",   # #FFFFFF
-    "yellow": "&H005DE1FF",  # #FFE15D (amarelo pastel)
+    "blue": "&H00F0C94C",      # #4CC9F0 (azul LED RGB)
+    "pink": "&H00C76EFF",      # #FF6EC7 (rosa LED RGB)
+    "soft_pink": "&H00B89EE8", # #E89EB8 (rosa claro editorial)
+    "lime": "&H0036F389",      # #89F336 (verde limão)
+    "olive": "&H0027413D",     # #3D4127 (verde escuro)
+    "orange": "&H00439FFF",    # #FF9F43 (laranja lâmpada solarizada)
+    "purple": "&H00FF88B3",    # #B388FF (roxo neon suave)
+    "white": "&H00FFFFFF",     # #FFFFFF
+    "yellow": "&H005DE1FF",    # #FFE15D (amarelo pastel)
 }
 
 

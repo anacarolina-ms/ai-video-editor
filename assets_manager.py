@@ -113,7 +113,15 @@ class AssetsManager:
             return []
         try:
             raw = json.loads(self.catalog_path.read_text(encoding="utf-8"))
-            self._items = [AssetItem.model_validate(item) for item in raw]
+            loaded = [AssetItem.model_validate(item) for item in raw]
+            # Filtra entradas fantasmas cujo arquivo não existe mais em disco
+            self._items = [item for item in loaded if Path(item.local_path).is_file()]
+            missing_count = len(loaded) - len(self._items)
+            if missing_count:
+                logger.info(
+                    "AssetsManager: %s entrada(s) do catalog.json ignorada(s) por arquivo ausente em disco.",
+                    missing_count,
+                )
             self._by_id = {item.asset_id: item for item in self._items}
             self._by_name = {item.name.lower(): item for item in self._items}
         except Exception as exc:
@@ -130,6 +138,60 @@ class AssetsManager:
         self._items = items
         self._by_id = {item.asset_id: item for item in items}
         self._by_name = {item.name.lower(): item for item in items}
+
+    def register_local_asset(
+        self,
+        local_path: Path,
+        *,
+        category: Literal["sfx", "bgm", "overlay", "image", "font"] | None = None,
+        folder_name: str = "Studio_Uploads",
+        drive_file_id: str | None = None,
+    ) -> AssetItem:
+        """Registra imediatamente um insumo local (ex: Drag & Drop no Web Studio) no catalog.json."""
+        resolved = local_path.resolve()
+        ext = resolved.suffix.lower()
+        duration = _probe_duration(resolved) if ext in AUDIO_EXTS | VIDEO_EXTS else None
+
+        if category is None:
+            if ext in IMAGE_EXTS:
+                category = "image"
+            elif ext in VIDEO_EXTS:
+                category = "overlay"
+            elif ext in AUDIO_EXTS:
+                category = "bgm" if (duration is not None and duration >= 20.0) else "sfx"
+            elif ext in FONT_EXTS:
+                category = "font"
+            else:
+                category = "overlay"
+
+        rel_key = f"{folder_name}/{resolved.name}"
+        asset_id = _make_asset_id(category, rel_key)
+        item = AssetItem(
+            asset_id=asset_id,
+            name=resolved.stem,
+            category=category,
+            local_path=str(resolved),
+            folder_name=folder_name,
+            duration=duration,
+            drive_file_id=drive_file_id,
+        )
+        updated = [existing for existing in self._items if existing.asset_id != asset_id]
+        updated.append(item)
+        self._save_catalog(updated)
+        return item
+
+    def update_asset_drive_id(self, asset_id: str, drive_file_id: str) -> None:
+        """Atualiza o `drive_file_id` após backup assíncrono no Google Drive."""
+        changed = False
+        updated: list[AssetItem] = []
+        for item in self._items:
+            if item.asset_id == asset_id:
+                updated.append(item.model_copy(update={"drive_file_id": drive_file_id}))
+                changed = True
+            else:
+                updated.append(item)
+        if changed:
+            self._save_catalog(updated)
 
     def load_source_folder_ids(self) -> list[str]:
         """Lê os IDs das 14 pastas em `assets_sources.json`."""
@@ -242,11 +304,15 @@ class AssetsManager:
         item = self._by_name.get(id_or_name.lower()) or self._by_name.get(stem)
         return item.asset_id if item else None
 
-    def resolve_asset_path(self, asset_id: str) -> Path | None:
+    def get_asset(self, asset_id: str) -> AssetItem | None:
+        """Retorna o `AssetItem` correspondente a um ID ou nome do catálogo."""
         canonical = self.resolve_asset_id(asset_id)
         if not canonical:
             return None
-        item = self._by_id.get(canonical)
+        return self._by_id.get(canonical)
+
+    def resolve_asset_path(self, asset_id: str) -> Path | None:
+        item = self.get_asset(asset_id)
         if not item:
             return None
         path = Path(item.local_path)
