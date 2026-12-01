@@ -189,11 +189,23 @@ def create_studio_app(
     app = FastAPI(title="AI Video Editor — Web Studio API", version="2.0.0")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origin_regex=(
+            r"^https?://(localhost|127\.0\.0\.1|"
+            r"192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|"
+            r"172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$"
+        ),
         allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Studio-Token", "Range"],
     )
+
+    if cfg.studio_host in {"0.0.0.0", "::"} and not cfg.studio_access_token:
+        logger.warning(
+            "Web Studio exposto em %s:%s sem STUDIO_ACCESS_TOKEN configurado. "
+            "Defina STUDIO_ACCESS_TOKEN no .env para proteger o acesso na rede local.",
+            cfg.studio_host,
+            cfg.studio_port,
+        )
 
     def _require_token(
         x_studio_token: str | None = Header(default=None),
@@ -290,7 +302,7 @@ def create_studio_app(
     @app.get("/api/assets", dependencies=[Depends(_require_token)])
     def list_assets(category: str | None = Query(default=None)) -> dict[str, Any]:
         """Lista os insumos indexados em `assets/catalog.json` (BGM, SFX, overlays, imagens)."""
-        items = assets.load_catalog() if not assets._items else assets._items
+        items = assets.items or assets.load_catalog()
         filtered = [
             {
                 "asset_id": item.asset_id,
@@ -318,6 +330,29 @@ def create_studio_app(
         ".wav", ".mp3", ".m4a", ".ogg",
     }
     _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+
+    def _validate_upload_magic_bytes(data: bytes, ext: str) -> bool:
+        """Valida a assinatura binária (magic bytes) para evitar arquivos disfarçados."""
+        head = data[:16]
+        if ext == ".png":
+            return head.startswith(b"\x89PNG\r\n\x1a\n")
+        if ext in {".jpg", ".jpeg"}:
+            return head.startswith(b"\xff\xd8\xff")
+        if ext == ".gif":
+            return head.startswith((b"GIF87a", b"GIF89a"))
+        if ext == ".webp":
+            return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+        if ext == ".wav":
+            return head[:4] == b"RIFF" and head[8:12] == b"WAVE"
+        if ext == ".ogg":
+            return head.startswith(b"OggS")
+        if ext == ".webm":
+            return head.startswith(b"\x1a\x45\xdf\xa3")
+        if ext in {".mp4", ".mov", ".m4a"}:
+            return b"ftyp" in head or b"moov" in head or b"mdat" in head
+        if ext == ".mp3":
+            return head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0)
+        return False
 
     def _backup_asset_to_drive(asset_id: str, file_path: Path) -> None:
         try:
@@ -348,6 +383,11 @@ def create_studio_app(
             raise HTTPException(status_code=400, detail="Arquivo enviado está vazio.")
         if len(raw_bytes) > _MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Arquivo excede o limite de 50 MB.")
+        if not _validate_upload_magic_bytes(raw_bytes, ext):
+            raise HTTPException(
+                status_code=400,
+                detail=f"O conteúdo do arquivo não corresponde ao formato '{ext}'.",
+            )
 
         safe_stem = re.sub(r"[^a-zA-Z0-9À-ÿ_-]+", "_", Path(orig_name).stem).strip("_") or "asset"
         short_hash = hashlib.sha1(raw_bytes).hexdigest()[:6]

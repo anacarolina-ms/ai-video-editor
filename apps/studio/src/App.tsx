@@ -11,7 +11,7 @@ import {
   studioApi,
 } from "./api";
 import { InspectorPanel } from "./components/InspectorPanel";
-import type { LibraryDropPayload } from "./components/LibraryPanel";
+import type { LibraryDropPayload } from "./components/libraryTypes";
 import { PlayerStage } from "./components/PlayerStage";
 import { StagesPanel } from "./components/StagesPanel";
 import { StudioHeader } from "./components/StudioHeader";

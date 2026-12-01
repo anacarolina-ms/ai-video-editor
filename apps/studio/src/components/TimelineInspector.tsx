@@ -1,15 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { type CatalogAssetItem, type EditPlanData, getAssetMediaUrl, studioApi } from "../api";
-import { Badge, Button, IconClose, IconPlay, IconPlus, IconStop, IconUpload } from "../design-system";
-
-const GridThumb: React.FC<{ assetId: string; alt: string }> = ({ assetId, alt }) => {
-  const [isVideo, setIsVideo] = useState(false);
-  const url = getAssetMediaUrl(assetId);
-  if (isVideo) {
-    return <video src={url} className="ds-grid-thumb" muted playsInline preload="metadata" />;
-  }
-  return <img src={url} alt={alt} loading="lazy" className="ds-grid-thumb" onError={() => setIsVideo(true)} />;
-};
+import { AssetThumb, Badge, Button, IconClose, IconPlay, IconPlus, IconStop, IconUpload } from "../design-system";
 
 export type InspectorSelection =
   | {
@@ -430,7 +421,7 @@ export const TimelineInspector: React.FC<TimelineInspectorProps> = ({
             <div className="ds-actions-row" style={{ flexWrap: "wrap", gap: "6px" }}>
               {((item.asset_ids as string[]) || []).map((aid, idx) => (
                 <span key={`${aid}-${idx}`} className="ds-grid-asset-chip">
-                  <GridThumb assetId={aid} alt={assetNameMap.get(aid) || aid} />
+                  <AssetThumb assetId={aid} alt={assetNameMap.get(aid) || aid} className="ds-grid-thumb" />
                   <span>{assetNameMap.get(aid) || aid}</span>
                   {((item.asset_ids as string[]) || []).length > 1 && (
                     <button

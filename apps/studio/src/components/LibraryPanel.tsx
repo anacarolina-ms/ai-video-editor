@@ -1,14 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { type CatalogAssetItem, getAssetMediaUrl, studioApi } from "../api";
-import { Badge, Button, IconPlay, IconPlus, IconStop } from "../design-system";
+import { AssetThumb, Badge, Button, IconPlay, IconPlus, IconStop } from "../design-system";
+import { LIBRARY_MIME_TYPE, type LibraryDropPayload } from "./libraryTypes";
 
-export interface LibraryDropPayload {
-  kind: "asset" | "camera" | "text" | "retro" | "motion" | "framed_card" | "subtitle_override" | "media_grid";
-  label: string;
-  data: Record<string, unknown>;
-}
-
-export const LIBRARY_MIME_TYPE = "application/x-ai-editor-item";
+export { LIBRARY_MIME_TYPE, type LibraryDropPayload };
 
 const NATIVE_EFFECTS: LibraryDropPayload[] = [
   {
@@ -103,35 +98,6 @@ export interface LibraryPanelProps {
   busy: boolean;
   onInsertAtPlayhead: (item: LibraryDropPayload) => void;
 }
-
-const AssetThumb: React.FC<{ assetId: string; alt: string; className?: string }> = ({
-  assetId,
-  alt,
-  className = "ds-asset-thumb",
-}) => {
-  const [isVideo, setIsVideo] = useState(false);
-  const url = getAssetMediaUrl(assetId);
-  if (isVideo) {
-    return (
-      <video
-        src={url}
-        className={className}
-        muted
-        playsInline
-        preload="metadata"
-      />
-    );
-  }
-  return (
-    <img
-      src={url}
-      alt={alt}
-      loading="lazy"
-      className={className}
-      onError={() => setIsVideo(true)}
-    />
-  );
-};
 
 export const LibraryPanel: React.FC<LibraryPanelProps> = ({ busy, onInsertAtPlayhead }) => {
   const [filter, setFilter] = useState<LibFilter>("effects");

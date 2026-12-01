@@ -15,7 +15,7 @@ import {
   IconUndo,
   IconUpload,
 } from "../design-system";
-import { LIBRARY_MIME_TYPE, type LibraryDropPayload } from "./LibraryPanel";
+import { LIBRARY_MIME_TYPE, type LibraryDropPayload } from "./libraryTypes";
 import { type InspectorSelection, TimelineInspector } from "./TimelineInspector";
 
 type TrackKind = "video" | "visual" | "text" | "camera" | "sfx" | "bgm";
@@ -169,6 +169,16 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [guideLineSec, setGuideLineSec] = useState<number | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hintTimerRef = useRef<number | null>(null);
+  const lastCoalescedUndoRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (hintTimerRef.current !== null) {
+        window.clearTimeout(hintTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!onSelectVisualCue) return;
@@ -184,10 +194,25 @@ export const Timeline: React.FC<TimelineProps> = ({
 
   const flashHint = useCallback((msg: string) => {
     setShortcutHint(msg);
-    setTimeout(() => setShortcutHint(""), 1800);
+    if (hintTimerRef.current !== null) {
+      window.clearTimeout(hintTimerRef.current);
+    }
+    hintTimerRef.current = window.setTimeout(() => {
+      setShortcutHint("");
+      hintTimerRef.current = null;
+    }, 1800);
   }, []);
 
-  const pushUndoSnapshot = useCallback((snapshot: EditPlanData) => {
+  const pushUndoSnapshot = useCallback((snapshot: EditPlanData, coalesce = false) => {
+    const now = Date.now();
+    if (coalesce && now - lastCoalescedUndoRef.current < 800) {
+      return;
+    }
+    if (coalesce) {
+      lastCoalescedUndoRef.current = now;
+    } else {
+      lastCoalescedUndoRef.current = 0;
+    }
     setUndoStack((prev) => [...prev.slice(-29), snapshot]);
     setRedoStack([]);
   }, []);
@@ -786,7 +811,7 @@ export const Timeline: React.FC<TimelineProps> = ({
       index: number,
       patch: Record<string, unknown>
     ) => {
-      pushUndoSnapshot(plan);
+      pushUndoSnapshot(plan, true);
       const list = (plan[collection] as Array<Record<string, unknown>>) || [];
       const nextList = list.map((entry, i) => (i === index ? { ...entry, ...patch } : entry));
       onChangePlan({ ...plan, [collection]: nextList });
@@ -797,7 +822,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
   const handleUpdateGlobalFramedCard = useCallback(
     (patch: Partial<EditPlanData["framed_card"]>) => {
-      pushUndoSnapshot(plan);
+      pushUndoSnapshot(plan, true);
       onChangePlan({
         ...plan,
         framed_card: { ...plan.framed_card, ...patch },
@@ -833,7 +858,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
   const handleUpdateGlobalSubtitles = useCallback(
     (patch: Partial<EditPlanData["subtitles"]>) => {
-      pushUndoSnapshot(plan);
+      pushUndoSnapshot(plan, true);
       onChangePlan({
         ...plan,
         subtitles: { ...plan.subtitles, ...patch },
@@ -1092,7 +1117,6 @@ export const Timeline: React.FC<TimelineProps> = ({
                 ))}
               </div>
 
-              {/* Faixa 1: Vídeo (segments) */}
               <div className="ds-timeline-track">
                 {videoBlocks.map((b) => {
                   const isSel = selected?.collection === "segments" && selected.index === b.index;
@@ -1116,19 +1140,10 @@ export const Timeline: React.FC<TimelineProps> = ({
                 })}
               </div>
 
-              {/* Faixa 2: Visual & Grids */}
               {renderPackedTrack(visualTrack)}
-
-              {/* Faixa 3: Texto & Framed Card */}
               {renderPackedTrack(textCardTrack)}
-
-              {/* Faixa 4: Câmera */}
               {renderPackedTrack(cameraTrack)}
-
-              {/* Faixa 5: SFX */}
               {renderPackedTrack(sfxTrack)}
-
-              {/* Faixa 6: BGM */}
               {renderPackedTrack(bgmTrack)}
             </div>
           </div>

@@ -121,10 +121,13 @@ class GoogleDriveClient:
         if self._service is not None:
             return self._service
 
+        import httplib2
+        from google_auth_httplib2 import AuthorizedHttp
         from googleapiclient.discovery import build
 
         creds = self._load_credentials(interactive=interactive)
-        self._service = build("drive", "v3", credentials=creds, cache_discovery=False)
+        authed_http = AuthorizedHttp(creds, http=httplib2.Http(timeout=20))
+        self._service = build("drive", "v3", http=authed_http, cache_discovery=False)
         return self._service
 
     def get_folder_name(self, folder_id: str) -> str:
